@@ -19,13 +19,16 @@ jobs:
         include:
           - os: windows-latest
             artifact: Adventures-of-Questing-Windows
-            target: portable
+            builder_args: --win portable
+            artifact_glob: build-launcher/release/*.exe
           - os: macos-latest
             artifact: Adventures-of-Questing-macOS
-            target: zip
+            builder_args: --mac zip
+            artifact_glob: build-launcher/release/*.zip
           - os: ubuntu-latest
             artifact: Adventures-of-Questing-Linux
-            target: AppImage
+            builder_args: --linux AppImage
+            artifact_glob: build-launcher/release/*.AppImage
 
     steps:
       - name: Checkout repository
@@ -34,12 +37,23 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
 
       - name: Install dependencies
-        run: npm ci
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund --legacy-peer-deps
+          fi
+
+      - name: Type-check application
+        shell: bash
+        run: npm run lint
 
       - name: Build web bundle with relative launcher paths
+        shell: bash
         env:
           LAUNCHER_BUILD: '1'
         run: npm run build
@@ -47,42 +61,83 @@ jobs:
       - name: Stage portable desktop launcher
         shell: bash
         run: |
+          rm -rf build-launcher
           mkdir -p build-launcher/dist build-launcher/launcher
-          cp -r dist/* build-launcher/dist/
-          cp launcher/* build-launcher/launcher/
-          node -e "
-            const fs = require('fs');
-            const pkg = {
-              name: 'adventures-of-questing',
-              productName: 'Adventures of Questing',
-              version: '1.0.0',
-              description: 'Adventures of Questing — Valenreach 3D Fantasy Action RPG',
-              main: 'launcher/main.cjs',
-              build: {
-                appId: 'com.valenreach.adventuresofquesting',
-                productName: 'Adventures of Questing',
-                files: ['dist/**/*', 'launcher/**/*', 'package.json'],
-                directories: { output: 'release' },
-                win: { target: 'portable' },
-                mac: { target: 'zip', category: 'public.app-category.role-playing-games' },
-                linux: { target: 'AppImage', category: 'Game' }
+          cp -r dist/. build-launcher/dist/
+          rm -rf build-launcher/dist/assets/aistudio
+          cp launcher/*.cjs launcher/*.html build-launcher/launcher/
+          cat <<'EOF' > build-launcher/package.json
+          {
+            "name": "adventures-of-questing",
+            "productName": "Adventures of Questing",
+            "version": "1.0.0",
+            "description": "Adventures of Questing — Valenreach 3D Fantasy Action RPG",
+            "homepage": "https://github.com/adventures-of-questing/valenreach",
+            "license": "MIT",
+            "author": {
+              "name": "Adventures of Questing",
+              "email": "noreply@valenreach.local"
+            },
+            "main": "launcher/main.cjs",
+            "build": {
+              "appId": "com.valenreach.adventuresofquesting",
+              "productName": "Adventures of Questing",
+              "asar": true,
+              "files": [
+                "dist/**/*",
+                "launcher/**/*",
+                "package.json"
+              ],
+              "directories": {
+                "output": "release"
+              },
+              "win": {
+                "target": [
+                  "portable"
+                ],
+                "signAndEditExecutable": false,
+                "artifactName": "Adventures-of-Questing-Windows-${arch}.${ext}"
+              },
+              "mac": {
+                "target": [
+                  "zip"
+                ],
+                "identity": null,
+                "category": "public.app-category.role-playing-games",
+                "artifactName": "Adventures-of-Questing-macOS-${arch}.${ext}"
+              },
+              "linux": {
+                "target": [
+                  "AppImage"
+                ],
+                "category": "Game",
+                "artifactName": "Adventures-of-Questing-Linux-${arch}.${ext}"
               }
-            };
-            fs.writeFileSync('build-launcher/package.json', JSON.stringify(pkg, null, 2));
-          "
+            }
+          }
+          EOF
+
+      - name: Install launcher bundler
+        shell: bash
+        working-directory: build-launcher
+        run: npm install --save-dev electron electron-builder --no-audit --no-fund
 
       - name: Package desktop launcher
+        shell: bash
         working-directory: build-launcher
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder ${{ matrix.builder_args }} --publish never
+
+      - name: Verify launcher artifact exists
+        shell: bash
         run: |
-          npm install --no-save electron electron-builder
-          npx electron-builder --${{ matrix.os == 'windows-latest' && 'win' || (matrix.os == 'macos-latest' && 'mac' || 'linux') }} ${{ matrix.target }}
+          ls -lh build-launcher/release/
+          test -n "$(ls -A ${{ matrix.artifact_glob }})"
 
       - name: Upload launcher artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: |
-            build-launcher/release/*.exe
-            build-launcher/release/*.zip
-            build-launcher/release/*.AppImage
+          path: ${{ matrix.artifact_glob }}
           if-no-files-found: error
