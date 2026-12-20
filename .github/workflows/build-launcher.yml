@@ -7,7 +7,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+env:
+  RELEASE_TAG: v0.1.1
 
 jobs:
   build-launcher:
@@ -61,16 +64,22 @@ jobs:
       - name: Stage portable desktop launcher
         shell: bash
         run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+          else
+            RAW_TAG="${RELEASE_TAG}"
+          fi
+          APP_VER="${RAW_TAG#v}"
           rm -rf build-launcher
           mkdir -p build-launcher/dist build-launcher/launcher
           cp -r dist/. build-launcher/dist/
           rm -rf build-launcher/dist/assets/aistudio
           cp launcher/*.cjs launcher/*.html build-launcher/launcher/
-          cat <<'EOF' > build-launcher/package.json
+          cat <<EOF > build-launcher/package.json
           {
             "name": "adventures-of-questing",
             "productName": "Adventures of Questing",
-            "version": "1.0.0",
+            "version": "${APP_VER}",
             "description": "Adventures of Questing — Valenreach 3D Fantasy Action RPG",
             "homepage": "https://github.com/adventures-of-questing/valenreach",
             "license": "MIT",
@@ -96,7 +105,7 @@ jobs:
                   "portable"
                 ],
                 "signAndEditExecutable": false,
-                "artifactName": "Adventures-of-Questing-Windows-${arch}.${ext}"
+                "artifactName": "Adventures-of-Questing-Windows-\${arch}.\${ext}"
               },
               "mac": {
                 "target": [
@@ -104,14 +113,14 @@ jobs:
                 ],
                 "identity": null,
                 "category": "public.app-category.role-playing-games",
-                "artifactName": "Adventures-of-Questing-macOS-${arch}.${ext}"
+                "artifactName": "Adventures-of-Questing-macOS-\${arch}.\${ext}"
               },
               "linux": {
                 "target": [
                   "AppImage"
                 ],
                 "category": "Game",
-                "artifactName": "Adventures-of-Questing-Linux-${arch}.${ext}"
+                "artifactName": "Adventures-of-Questing-Linux-\${arch}.\${ext}"
               }
             }
           }
@@ -141,3 +150,64 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact_glob }}
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-launcher
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify downloaded artifacts
+        shell: bash
+        run: |
+          ls -lh release-assets/
+          COUNT=$(find release-assets -maxdepth 1 -type f | wc -l)
+          echo "Found ${COUNT} release asset(s)"
+          test "${COUNT}" -ge 3
+
+      - name: Prepare release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${RELEASE_TAG}"
+          fi
+          VER="${TAG#v}"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="## [${VER}]" '
+              index($0, ver) == 1 { flag=1 }
+              flag && /^## \[/ && index($0, ver) != 1 { flag=0 }
+              flag { print }
+            ' CHANGELOG.md > release-notes.md
+          fi
+          if [ ! -s release-notes.md ]; then
+            cp CHANGELOG.md release-notes.md 2>/dev/null || echo "Release ${TAG} — Adventures of Questing desktop launchers." > release-notes.md
+          fi
+          cat release-notes.md
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "Adventures of Questing ${TAG}" \
+              --notes-file release-notes.md
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Adventures of Questing ${TAG}" \
+              --notes-file release-notes.md \
+              --target "${GITHUB_SHA}"
+          fi
