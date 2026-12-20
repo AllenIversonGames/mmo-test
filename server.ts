@@ -21,6 +21,13 @@ const VALID_CLASSES = new Set([
   'sunblade',
   'spellblade',
 ]);
+const VALID_MOUNTS = new Set([
+  'oakhaven_steed',
+  'shadow_wolf',
+  'frost_stag',
+  'ember_drake',
+  'aether_panther',
+]);
 
 const EPHEMERAL_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(24).toString('hex');
 
@@ -53,6 +60,7 @@ interface ServerPlayer {
   yaw: number;
   hp: number;
   maxHp: number;
+  mountId: string | null;
   partyId: string | null;
   lastSeq: number;
   lastChatAt: number;
@@ -133,6 +141,7 @@ function serializePlayer(p: ServerPlayer) {
     yaw: Number(p.yaw.toFixed(3)),
     hp: p.hp,
     maxHp: p.maxHp,
+    mountId: p.mountId,
     seq: p.lastSeq,
   };
 }
@@ -189,7 +198,7 @@ async function start() {
       ok: true,
       runtime: 'node-ws',
       name: 'Adventures of Questing — Valenreach Test Realm',
-      version: '0.1.2',
+      version: '0.1.3',
       onlinePlayers: players.size,
       maxPlayers: MAX_PLAYERS,
       trackedEnemies: enemies.size,
@@ -362,6 +371,7 @@ async function start() {
           yaw: cleanNum(msg.yaw, -Math.PI * 4, Math.PI * 4, Math.PI),
           hp: Math.floor(cleanNum(msg.hp, 1, 100000, 200)),
           maxHp: Math.floor(cleanNum(msg.maxHp, 1, 100000, 200)),
+          mountId: typeof msg.mountId === 'string' && VALID_MOUNTS.has(msg.mountId) ? msg.mountId : null,
           partyId: existing?.partyId ?? null,
           lastSeq: 0,
           lastChatAt: 0,
@@ -422,6 +432,9 @@ async function start() {
         if (msg.level !== undefined) p.level = Math.floor(cleanNum(msg.level, 1, 99, p.level));
         if (typeof msg.classId === 'string' && VALID_CLASSES.has(msg.classId)) p.classId = msg.classId;
         if (msg.appearance) p.appearance = sanitizeAppearance(msg.appearance);
+        if (msg.mountId !== undefined) {
+          p.mountId = typeof msg.mountId === 'string' && VALID_MOUNTS.has(msg.mountId) ? msg.mountId : null;
+        }
         dirtyPositions = true;
         if (p.sceneId !== prevScene) sendSceneEnemies(ws, p.sceneId);
       } else if (type === 'enemy:seed') {
@@ -655,7 +668,7 @@ async function start() {
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Valenreach v0.1.2] Server listening on http://0.0.0.0:${PORT} (WS /ws, max ${MAX_PLAYERS} players)`);
+    console.log(`[Valenreach v0.1.3] Server listening on http://0.0.0.0:${PORT} (WS /ws, max ${MAX_PLAYERS} players)`);
   });
 }
 

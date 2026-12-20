@@ -2,6 +2,19 @@
 
 All notable changes to **Adventures of Questing — Valenreach** are documented here.
 
+## [0.1.3] - 2026-12-20
+
+### Level 10 Mounts
+- Added **5 rideable 3D mounts** unlocked starting at **Level 10** (**Oakhaven Charger** auto-unlocked free at Lv 10, plus **Briarwood Dire Wolf**, **Rimehorn Stag**, **Embercore Drake**, and **Astral Panther** purchasable with gold).
+- Added dedicated procedural 3D mount models with articulated gallop/leg/wing animations, turning lean, seated riding posture, hoof-dust bursts, dynamic camera pullback/FOV shift, and rarity ground aura rings.
+- Bound **`Z`** (and a new **Mount** button in the HUD mobility cluster with `Lv.10` lock badge) to summon/dismount outdoors; auto-dismounts when attacking, casting, dodging, interacting with NPCs, or entering dungeons.
+- Added the **Valenreach Stables / Mounts** tab inside **Classes & Progression (`K`)** showing Lv 10 unlock progress, speed bonuses (`+48%` to `+68%`), unlock/buy actions, active selection, and Ride Now toggle.
+- Synced mounted state (`mountId`) over multiplayer on both **Cloudflare Workers (`WebSocketPair`)** and **Node (`server.ts`)** so nearby players see each other riding mounts with adjusted overhead nameplates.
+
+### Polish Pass & Release Pipeline
+- Added an active mount speed badge beside the combat `Empowered` indicator and `Z Mount` key hint in the HUD.
+- Bumped Main Menu badge, welcome chat, server health version strings, and automated GitHub Release pipeline to **`v0.1.3`**.
+
 ## [0.1.2] - 2026-12-20
 
 ### Phase 4 — Multiplayer Test Realm & GitHub Pages

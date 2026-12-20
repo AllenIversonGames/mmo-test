@@ -41,6 +41,30 @@ export type DungeonId = 'hollow_crypt' | 'embercore' | 'sunken_tomb';
 
 export type SceneId = 'overworld' | DungeonId;
 
+export type MountId =
+  | 'oakhaven_steed'
+  | 'shadow_wolf'
+  | 'frost_stag'
+  | 'ember_drake'
+  | 'aether_panther';
+
+export interface MountDef {
+  id: MountId;
+  name: string;
+  tagline: string;
+  rarity: Rarity;
+  levelReq: number;
+  costGold: number;
+  speedMult: number;
+  bodyColor: string;
+  accentColor: string;
+  eyeColor: string;
+  saddleColor: string;
+  dustColor: string;
+  unlockHint: string;
+  shape: 'horse' | 'wolf' | 'stag' | 'drake' | 'panther';
+}
+
 export interface ItemStats {
   hp?: number;
   mp?: number;
@@ -399,6 +423,8 @@ export interface CharacterSaveData {
   sceneId: SceneId;
   posX: number;
   posZ: number;
+  unlockedMounts: MountId[];
+  activeMountId: MountId | null;
   seenIntro: boolean;
   updatedAt: number;
 }
@@ -488,6 +514,8 @@ export interface HudSnapshot {
   comboTimer: number;
   comboBanner: string | null;
   activeEvent: WorldEventSnapshot | null;
+  mounted: boolean;
+  activeMountId: MountId | null;
 }
 
 export type WorldEventKind =

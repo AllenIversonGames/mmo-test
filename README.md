@@ -1,4 +1,4 @@
-# Adventures of Questing — Valenreach (v0.1.2)
+# Adventures of Questing — Valenreach (v0.1.3)
 
 > **What this actually is:** This is just a rough **foundation/prototype** of an "MMO" — an experiment put together with AI coding tools (Gemini) to see how far it could go for a friend who was curious about it. It is **not** a finished or commercial MMORPG, not actively maintained, and shouldn't be hyped as more than a starting point. Take it, fork it, learn from it, or tear it apart however you want.
 
@@ -33,7 +33,7 @@ npm start
   - Building portable **Windows / macOS / Linux desktop launchers**
   - Troubleshooting common setup issues
 - **[Architecture & Sync Overview](docs/ARCHITECTURE.md)** — how the Three.js client, `POST /api/login` test login, `WebSocketPair` Worker, Node server, and anti-desync creature combat sync work.
-- **[Changelog](CHANGELOG.md)** — version notes for `v0.1.1` and `v0.1.2`.
+- **[Changelog](CHANGELOG.md)** — version notes for `v0.1.1`, `v0.1.2`, and `v0.1.3`.
 
 ## Useful Commands
 

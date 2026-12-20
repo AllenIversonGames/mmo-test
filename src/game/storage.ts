@@ -1,5 +1,5 @@
-import { CLASSES, createInventoryItem, makeUid } from './data';
-import type { CharacterAppearance, CharacterSaveData, ClassId, GameSettings } from './types';
+import { CLASSES, MOUNTS, MOUNT_UNLOCK_LEVEL, createInventoryItem, makeUid } from './data';
+import type { CharacterAppearance, CharacterSaveData, ClassId, GameSettings, MountId } from './types';
 
 const CHARS_KEY = 'valenreach_characters_v1';
 const SETTINGS_KEY = 'valenreach_settings_v1';
@@ -48,6 +48,17 @@ export function migrateCharacter(raw: Partial<CharacterSaveData>): CharacterSave
       ? rawScene
       : 'overworld';
 
+  const level = raw.level ?? 1;
+  const unlockedMountsSet = new Set<MountId>(
+    Array.isArray(raw.unlockedMounts) ? raw.unlockedMounts.filter((m): m is MountId => Boolean(MOUNTS[m])) : []
+  );
+  if (level >= MOUNT_UNLOCK_LEVEL) {
+    unlockedMountsSet.add('oakhaven_steed');
+  }
+  const unlockedMounts = Array.from(unlockedMountsSet);
+  const rawActiveMount = raw.activeMountId && unlockedMountsSet.has(raw.activeMountId) ? raw.activeMountId : null;
+  const activeMountId: MountId | null = rawActiveMount ?? (unlockedMounts.length > 0 ? unlockedMounts[0] : null);
+
   return {
     id: raw.id ?? makeUid('hero'),
     name: raw.name ?? 'Adventurer',
@@ -67,7 +78,7 @@ export function migrateCharacter(raw: Partial<CharacterSaveData>): CharacterSave
     classId,
     unlockedClasses: Array.from(unlocked),
     classProgress: { ...baseClassProg, ...(raw.classProgress ?? {}) },
-    level: raw.level ?? 1,
+    level,
     xp: raw.xp ?? 0,
     gold: raw.gold ?? 60,
     goldEarned: raw.goldEarned ?? 60,
@@ -94,6 +105,8 @@ export function migrateCharacter(raw: Partial<CharacterSaveData>): CharacterSave
     sceneId: validScene,
     posX: raw.posX ?? 0,
     posZ: raw.posZ ?? 7.5,
+    unlockedMounts,
+    activeMountId,
     seenIntro: raw.seenIntro ?? false,
     updatedAt: raw.updatedAt ?? Date.now(),
   };

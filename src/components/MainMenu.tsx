@@ -61,7 +61,7 @@ export function MainMenu({
           <span className="font-semibold text-[#f5e6c4]">
             {mpConnected ? `Realm Live · ${onlinePlayers}/${maxPlayers}` : mpStatusLabel}
           </span>
-          <span className="text-[#8f8068]">· v0.1.2</span>
+          <span className="text-[#8f8068]">· v0.1.3</span>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2">

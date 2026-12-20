@@ -1,4 +1,4 @@
-import type { CharacterAppearance, ClassId, SceneId } from './types';
+import type { CharacterAppearance, ClassId, MountId, SceneId } from './types';
 
 export interface RemotePlayerSnapshot {
   playerId: string;
@@ -15,6 +15,7 @@ export interface RemotePlayerSnapshot {
   yaw: number;
   hp: number;
   maxHp: number;
+  mountId?: MountId | null;
   seq?: number;
 }
 
@@ -574,6 +575,7 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
         maxHp: snapshot.maxHp,
         level: snapshot.level,
         classId: snapshot.classId,
+        mountId: snapshot.mountId ?? null,
       })
     );
   }

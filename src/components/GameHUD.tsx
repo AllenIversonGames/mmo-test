@@ -6,7 +6,9 @@ import {
   Compass,
   Crosshair,
   Flame,
+  Footprints,
   Heart,
+  Lock,
   Map as MapIcon,
   Menu,
   ScrollText,
@@ -22,7 +24,7 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { CLASSES, DUNGEONS, ITEMS, QUESTS, TITLES, xpForLevel } from '../game/data';
+import { CLASSES, DUNGEONS, ITEMS, MOUNTS, MOUNT_UNLOCK_LEVEL, QUESTS, TITLES, xpForLevel } from '../game/data';
 import { drawWorldOrMinimap, type MapMarker } from '../game/minimap';
 import type {
   AbilityDef,
@@ -51,6 +53,7 @@ interface GameHUDProps {
   onBlock: () => void;
   onDodge: () => void;
   onJump: () => void;
+  onToggleMount: () => void;
   onCycleTarget: () => void;
   onInteract: () => void;
   onUsePotion: (itemId: string) => void;
@@ -107,6 +110,7 @@ export function GameHUD({
   onBlock,
   onDodge,
   onJump,
+  onToggleMount,
   onCycleTarget,
   onInteract,
   onUsePotion,
@@ -135,6 +139,8 @@ export function GameHUD({
   const activeTitle = character.activeTitleId
     ? TITLES.find((t) => t.id === character.activeTitleId)
     : undefined;
+  const mountUnlocked = character.level >= MOUNT_UNLOCK_LEVEL;
+  const activeMountDef = hud.activeMountId ? MOUNTS[hud.activeMountId] : null;
 
   const trackedQuest = character.trackedQuestId
     ? QUESTS.find((q) => q.id === character.trackedQuestId)
@@ -592,18 +598,27 @@ export function GameHUD({
             <span>·</span>
             <span>F Interact</span>
             <span>·</span>
+            <span>Z Mount</span>
+            <span>·</span>
             <span>M Map</span>
           </div>
         )}
       </div>
 
-      {/* Bottom-Right: Action Hotbar (Potions, Target, Block/Parry, 4 Class Skills, Dodge, Jump, Attack) */}
+      {/* Bottom-Right: Action Hotbar (Potions, Target, Block/Parry, 4 Class Skills, Dodge, Jump, Mount, Attack) */}
       <div className="pointer-events-auto absolute bottom-4 right-3 flex flex-col items-end gap-2">
-        {hud.buffTimer > 0 && (
-          <div className="rounded-md border border-[#f5c75d]/60 bg-[#2b200e]/92 px-2 py-0.5 text-[10px] font-semibold text-[#ffe599] tabular-nums">
-            Empowered · {hud.buffTimer.toFixed(1)}s
-          </div>
-        )}
+        <div className="flex items-center gap-1.5">
+          {hud.mounted && activeMountDef && (
+            <div className="rounded-md border border-[#e6be63]/75 bg-[#241a0d]/94 px-2 py-0.5 text-[10px] font-semibold text-[#ffe899] tabular-nums shadow">
+              {activeMountDef.name} · +{Math.round((activeMountDef.speedMult - 1) * 100)}% SPD
+            </div>
+          )}
+          {hud.buffTimer > 0 && (
+            <div className="rounded-md border border-[#f5c75d]/60 bg-[#2b200e]/92 px-2 py-0.5 text-[10px] font-semibold text-[#ffe599] tabular-nums">
+              Empowered · {hud.buffTimer.toFixed(1)}s
+            </div>
+          )}
+        </div>
 
         <div className="flex items-end gap-1.5">
           {/* Consumables & Target */}
@@ -710,6 +725,34 @@ export function GameHUD({
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-[#c8a252]/70 bg-[#1c1610]/92 text-[#e8d5a3] hover:bg-[#2b2218]"
               >
                 <Compass className="h-4 w-4" />
+              </button>
+              <button
+                onClick={onToggleMount}
+                title={
+                  !mountUnlocked
+                    ? `Mounts unlock at Level ${MOUNT_UNLOCK_LEVEL}`
+                    : hud.sceneId !== 'overworld'
+                      ? 'Mounts can only be summoned outdoors'
+                      : hud.mounted
+                        ? 'Dismount (Z)'
+                        : `Summon ${activeMountDef?.name ?? 'Mount'} (Z)`
+                }
+                className={`relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border transition-colors ${
+                  !mountUnlocked || hud.sceneId !== 'overworld'
+                    ? 'border-[#5c5140] bg-[#1a1612]/85 text-[#857863]'
+                    : hud.mounted
+                      ? 'border-[#ffe57a] bg-[#8f6415] text-white shadow-[0_0_10px_rgba(255,220,110,0.45)]'
+                      : 'border-[#c8a252]/70 bg-[#1c1610]/92 text-[#e8d5a3] hover:bg-[#2b2218]'
+                }`}
+              >
+                {mountUnlocked ? (
+                  <Footprints className="h-4 w-4" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5" />
+                )}
+                <span className="absolute bottom-0 right-0.5 text-[7px] font-bold text-[#fff1cf] leading-none">
+                  {mountUnlocked ? 'Z' : '10'}
+                </span>
               </button>
             </div>
             <button

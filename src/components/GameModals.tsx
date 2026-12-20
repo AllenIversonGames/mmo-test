@@ -5,7 +5,9 @@ import {
   Crown,
   Download,
   Flame,
+  Footprints,
   Hammer,
+  Lock,
   Palette,
   Send,
   Shield,
@@ -29,6 +31,9 @@ import {
   HAIR_STYLE_NAMES,
   ITEMS,
   LORE_MONUMENTS,
+  MOUNTS,
+  MOUNT_ORDER,
+  MOUNT_UNLOCK_LEVEL,
   NPCS,
   QUESTS,
   RARITY_COLORS,
@@ -63,6 +68,7 @@ import type {
   GuildData,
   InventoryItem,
   ItemCategory,
+  MountId,
   QuestDef,
   QuestMapArea,
   SceneId,
@@ -114,6 +120,10 @@ interface GameModalsProps {
   onTurnInQuest: (questId: string) => void;
   onTrackQuest: (questId: string) => void;
   onSwitchClass: (classId: ClassId) => void;
+  mounted: boolean;
+  onUnlockMount: (mountId: MountId) => void;
+  onSelectMount: (mountId: MountId) => void;
+  onToggleMount: () => void;
   onFastTravel: (zoneId: string) => void;
   onEnterDungeon: (dungeonId: DungeonId) => void;
   onTriggerEvent: () => void;
@@ -160,7 +170,7 @@ export function GameModals(props: GameModalsProps) {
   const [questTab, setQuestTab] = useState<'main' | 'side' | 'repeatable' | 'hidden' | 'lore'>('main');
   const [npcTab, setNpcTab] = useState<'talk' | 'shop' | 'craft'>('talk');
   const [craftFilter, setCraftFilter] = useState<'all' | 'weapon' | 'armor' | 'alchemy'>('all');
-  const [classTab, setClassTab] = useState<'classes' | 'achievements' | 'daily'>('classes');
+  const [classTab, setClassTab] = useState<'classes' | 'mounts' | 'achievements' | 'daily'>('classes');
   const [socialTab, setSocialTab] = useState<'guild' | 'market' | 'trade' | 'party'>('guild');
   const [guildName, setGuildName] = useState('');
   const [guildTag, setGuildTag] = useState('');
@@ -929,9 +939,10 @@ export function GameModals(props: GameModalsProps) {
     return modalShell(
       'Classes & Progression',
       <div className="space-y-4">
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {[
             { id: 'classes' as const, label: 'Classes' },
+            { id: 'mounts' as const, label: `Mounts (Lv.${MOUNT_UNLOCK_LEVEL})` },
             { id: 'achievements' as const, label: 'Achievements' },
             { id: 'daily' as const, label: 'Daily Challenges' },
           ].map((t) => (
@@ -1017,6 +1028,136 @@ export function GameModals(props: GameModalsProps) {
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {classTab === 'mounts' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-[#c8a252]/35 bg-[#1f1811] p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Footprints className="h-4 w-4 text-[#f5c75d]" />
+                  <div>
+                    <div className="font-display text-sm font-bold text-[#fff1cf]">Valenreach Stables</div>
+                    <div className="text-[11px] text-[#b8aa8d]">
+                      {character.level >= MOUNT_UNLOCK_LEVEL
+                        ? `Unlocked · Press Z outdoors to mount or dismount · ${character.gold}g available`
+                        : `Reach Level ${MOUNT_UNLOCK_LEVEL} to unlock your Oakhaven Charger and stable mounts.`}
+                    </div>
+                  </div>
+                </div>
+                {character.level >= MOUNT_UNLOCK_LEVEL && props.sceneId === 'overworld' && (
+                  <button
+                    onClick={() => {
+                      props.onToggleMount();
+                      onClose();
+                    }}
+                    className={`rounded-md px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                      props.mounted
+                        ? 'border border-[#e6be63] bg-[#2e2316] text-[#ffe599] hover:bg-[#3f301e]'
+                        : 'bg-[#c89636] text-[#17110a] hover:bg-[#e0b252]'
+                    }`}
+                  >
+                    {props.mounted ? 'Dismount (Z)' : 'Ride Now (Z)'}
+                  </button>
+                )}
+              </div>
+              {character.level < MOUNT_UNLOCK_LEVEL ? (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] text-[#d6c396] tabular-nums">
+                    <span>Riding Unlock Progress</span>
+                    <span>
+                      Level {character.level} / {MOUNT_UNLOCK_LEVEL}
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-sm bg-black/55">
+                    <div
+                      className="h-full bg-[#d9a645]"
+                      style={{ width: `${Math.min(100, (character.level / MOUNT_UNLOCK_LEVEL) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              ) : props.sceneId !== 'overworld' ? (
+                <div className="text-[11px] text-[#f0c766]">Return to the overworld to summon a mount.</div>
+              ) : null}
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              {MOUNT_ORDER.map((mid) => {
+                const m = MOUNTS[mid];
+                const unlocked = character.unlockedMounts.includes(mid);
+                const selected = character.activeMountId === mid;
+                const meetsLevel = character.level >= m.levelReq;
+                const canAfford = character.gold >= m.costGold;
+                const speedBonus = Math.round((m.speedMult - 1) * 100);
+                return (
+                  <div
+                    key={mid}
+                    className={`rounded-lg border p-4 flex flex-col justify-between gap-3 ${
+                      selected
+                        ? 'border-[#f0c766] bg-[#2a2016]'
+                        : 'border-[#c8a252]/28 bg-[#1f1811]'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="h-8 w-8 shrink-0 rounded-lg border-2 flex items-center justify-center shadow"
+                            style={{ backgroundColor: m.bodyColor, borderColor: m.accentColor }}
+                          >
+                            <Footprints className="h-4 w-4 text-[#fff7e0]" />
+                          </span>
+                          <div className="min-w-0">
+                            <div
+                              className="font-display text-sm font-bold truncate"
+                              style={{ color: RARITY_COLORS[m.rarity] }}
+                            >
+                              {m.name}
+                            </div>
+                            <div className="text-[10px] text-[#b8aa8d] capitalize tabular-nums">
+                              {RARITY_LABELS[m.rarity]} · +{speedBonus}% Speed
+                            </div>
+                          </div>
+                        </div>
+                        {!meetsLevel && (
+                          <span className="flex items-center gap-1 rounded border border-[#5c5140] bg-[#16120e] px-2 py-0.5 text-[10px] text-[#9e9177] shrink-0">
+                            <Lock className="h-3 w-3" /> Lv.{m.levelReq}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#cbbca0]">{m.tagline}</p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-[#c8a252]/15 pt-2.5">
+                      <span className="text-[10px] text-[#a6987e]">{m.unlockHint}</span>
+                      {unlocked ? (
+                        selected ? (
+                          <span className="text-xs font-semibold text-[#65e8a3]">Active</span>
+                        ) : (
+                          <button
+                            onClick={() => props.onSelectMount(mid)}
+                            className="rounded-md bg-[#c89636] px-3 py-1 text-xs font-bold text-[#17110a] hover:bg-[#e0b252]"
+                          >
+                            Equip
+                          </button>
+                        )
+                      ) : meetsLevel ? (
+                        <button
+                          disabled={!canAfford}
+                          onClick={() => props.onUnlockMount(mid)}
+                          className="rounded-md bg-[#c89636] px-3 py-1 text-xs font-bold text-[#17110a] hover:bg-[#e0b252] disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+                        >
+                          {m.costGold > 0 ? `Buy ${m.costGold}g` : 'Claim Free'}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[#8f8068]">Locked</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

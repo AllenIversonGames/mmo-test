@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ITEMS, OUTFIT_COLORS } from './data';
+import { ITEMS, MOUNTS, OUTFIT_COLORS } from './data';
 import { createFaceTexture, type GameTextureSet } from './textures';
 import type {
   CharacterAppearance,
@@ -8,6 +8,7 @@ import type {
   GatherNodeDef,
   HelmetStyle,
   InventoryItem,
+  MountId,
   NpcDef,
   WeaponStyle,
 } from './types';
@@ -1266,5 +1267,327 @@ export function buildPirateShip(textures: GameTextureSet): THREE.Group {
   flag.position.set(0.9, 10.6, 0);
   g.add(hull, mast, cloth, flag);
   return g;
+}
+
+export interface MountVisual {
+  root: THREE.Group;
+  body: THREE.Group;
+  head: THREE.Group;
+  tail: THREE.Group;
+  legs: THREE.Group[]; // [FL, FR, BL, BR]
+  wingL?: THREE.Group;
+  wingR?: THREE.Group;
+  auraRing?: THREE.Mesh;
+  saddleY: number;
+  dispose: () => void;
+}
+
+/**
+ * Stylized rounded 3D mount rigs matching the painterly art direction of Valenreach.
+ * Forward direction is +Z to match character rigs.
+ */
+export function buildMountModel(mountId: MountId, _textures: GameTextureSet): MountVisual {
+  const def = MOUNTS[mountId] ?? MOUNTS.oakhaven_steed;
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  const head = new THREE.Group();
+  const tail = new THREE.Group();
+  const legs: THREE.Group[] = [];
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: def.bodyColor,
+    roughness: def.shape === 'drake' ? 0.45 : 0.72,
+    metalness: def.shape === 'drake' ? 0.25 : 0.05,
+  });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(def.bodyColor).multiplyScalar(0.62),
+    roughness: 0.78,
+    metalness: 0.08,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: def.accentColor,
+    roughness: 0.3,
+    metalness: def.shape === 'stag' ? 0.2 : 0.78,
+    emissive: def.shape === 'stag' || def.shape === 'drake' ? new THREE.Color(def.accentColor) : new THREE.Color(0x000000),
+    emissiveIntensity: def.shape === 'stag' ? 0.42 : def.shape === 'drake' ? 0.35 : 0,
+  });
+  const saddleMat = new THREE.MeshStandardMaterial({
+    color: def.saddleColor,
+    roughness: 0.75,
+    metalness: 0.08,
+  });
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: def.eyeColor,
+    emissive: new THREE.Color(def.eyeColor),
+    emissiveIntensity: def.shape === 'horse' ? 0.05 : 0.9,
+    roughness: 0.2,
+  });
+
+  const isStag = def.shape === 'stag';
+  const isHorse = def.shape === 'horse';
+  const isWolf = def.shape === 'wolf';
+  const isDrake = def.shape === 'drake';
+  const isPanther = def.shape === 'panther';
+
+  const bodyH = isWolf || isPanther ? 0.92 : isDrake ? 1.02 : 1.18;
+  const bodyLen = isPanther ? 1.85 : isDrake ? 1.78 : isHorse ? 1.7 : 1.62;
+  const bodyRad = isHorse ? 0.42 : isDrake ? 0.44 : isWolf ? 0.38 : 0.36;
+  const saddleY = bodyH + bodyRad * 0.78;
+
+  body.position.set(0, bodyH, 0);
+  root.add(body);
+
+  // Rounded barrel torso
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(bodyRad, bodyLen * 0.62, 8, 16), bodyMat);
+  torso.rotation.x = Math.PI / 2;
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  body.add(torso);
+
+  // Slightly fuller chest & rounded haunches for an organic silhouette
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(bodyRad * 1.06, 14, 12), isWolf ? darkMat : bodyMat);
+  chest.position.set(0, 0.04, bodyLen * 0.32);
+  chest.scale.set(0.96, 1.04, 1.05);
+  chest.castShadow = true;
+  body.add(chest);
+
+  const rump = new THREE.Mesh(new THREE.SphereGeometry(bodyRad * 1.02, 14, 12), bodyMat);
+  rump.position.set(0, 0.02, -bodyLen * 0.3);
+  rump.scale.set(0.98, 0.98, 1.05);
+  rump.castShadow = true;
+  body.add(rump);
+
+  // Saddle blanket & seat
+  const blanket = new THREE.Mesh(
+    new THREE.CylinderGeometry(bodyRad * 1.05, bodyRad * 1.06, 0.74, 16, 1, true, -Math.PI * 0.7, Math.PI * 1.4),
+    saddleMat
+  );
+  blanket.rotation.z = Math.PI / 2;
+  blanket.rotation.x = Math.PI / 2;
+  blanket.position.set(0, 0.03, -0.02);
+  blanket.material = saddleMat.clone();
+  (blanket.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  body.add(blanket);
+
+  const saddleTrim = new THREE.Mesh(new THREE.TorusGeometry(bodyRad * 1.01, 0.035, 8, 20), accentMat);
+  saddleTrim.position.set(0, 0.02, 0.34);
+  body.add(saddleTrim);
+
+  const saddleBack = saddleTrim.clone();
+  saddleBack.position.z = -0.36;
+  body.add(saddleBack);
+
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.62), darkMat);
+  seat.position.set(0, bodyRad * 0.96, -0.04);
+  body.add(seat);
+
+  // Neck & Head pivot
+  const neckY = isHorse || isStag ? 0.56 : isDrake ? 0.44 : 0.24;
+  const neckZ = bodyLen * 0.42;
+  head.position.set(0, neckY, neckZ);
+  body.add(head);
+
+  if (isHorse || isStag || isDrake) {
+    const neck = new THREE.Mesh(
+      new THREE.CylinderGeometry(isStag ? 0.17 : 0.22, isDrake ? 0.3 : 0.28, isDrake ? 0.72 : 0.88, 10),
+      bodyMat
+    );
+    neck.rotation.x = isStag ? 0.32 : 0.48;
+    neck.position.set(0, -0.18, -0.14);
+    neck.castShadow = true;
+    head.add(neck);
+  }
+
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(isDrake ? 0.28 : 0.25, 12, 10), bodyMat);
+  skull.scale.set(isPanther ? 1.08 : 0.92, 0.92, isHorse || isWolf || isDrake ? 1.25 : 1.05);
+  skull.position.set(0, isHorse || isStag ? 0.2 : 0.06, isHorse || isStag ? 0.08 : 0.16);
+  skull.castShadow = true;
+  head.add(skull);
+
+  const snout = new THREE.Mesh(
+    new THREE.CapsuleGeometry(isPanther ? 0.12 : 0.13, isHorse ? 0.34 : isWolf || isDrake ? 0.32 : 0.22, 6, 10),
+    isWolf ? bodyMat : darkMat
+  );
+  snout.rotation.x = Math.PI / 2 + 0.18;
+  snout.position.set(0, isHorse || isStag ? 0.1 : 0.0, isHorse || isStag ? 0.36 : 0.4);
+  head.add(snout);
+
+  // Glowing / expressive eyes
+  const eyeGeo = new THREE.SphereGeometry(0.044, 8, 8);
+  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeL.position.set(-0.14, isHorse || isStag ? 0.26 : 0.12, isHorse || isStag ? 0.24 : 0.32);
+  const eyeR = eyeL.clone();
+  eyeR.position.x = 0.14;
+  head.add(eyeL, eyeR);
+
+  // Shape-specific silhouette features
+  if (isHorse) {
+    const mane = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.68, 0.18), darkMat);
+    mane.rotation.x = 0.48;
+    mane.position.set(0, -0.02, -0.28);
+    head.add(mane);
+    const earGeo = new THREE.ConeGeometry(0.055, 0.2, 6);
+    const earL = new THREE.Mesh(earGeo, bodyMat);
+    earL.position.set(-0.11, 0.42, 0.02);
+    const earR = earL.clone();
+    earR.position.x = 0.11;
+    head.add(earL, earR);
+    const bridle = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.022, 6, 14), accentMat);
+    bridle.position.set(0, 0.11, 0.34);
+    bridle.rotation.y = Math.PI / 2;
+    head.add(bridle);
+  } else if (isWolf || isPanther) {
+    const earGeo = new THREE.ConeGeometry(0.08, isWolf ? 0.24 : 0.16, 6);
+    const earL = new THREE.Mesh(earGeo, darkMat);
+    earL.position.set(-0.15, 0.28, 0.12);
+    earL.rotation.z = 0.22;
+    const earR = earL.clone();
+    earR.position.x = 0.15;
+    earR.rotation.z = -0.22;
+    head.add(earL, earR);
+    if (isWolf) {
+      const ruff = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), darkMat);
+      ruff.scale.set(1.1, 0.95, 0.85);
+      ruff.position.set(0, 0.08, neckZ - 0.12);
+      body.add(ruff);
+    } else {
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.04, 8, 16), accentMat);
+      collar.position.set(0, 0.08, neckZ - 0.08);
+      body.add(collar);
+    }
+  } else if (isStag) {
+    const branchGeo = new THREE.CylinderGeometry(0.02, 0.038, 0.72, 6);
+    const antL = new THREE.Group();
+    antL.position.set(-0.14, 0.38, 0.04);
+    const mainL = new THREE.Mesh(branchGeo, accentMat);
+    mainL.position.set(-0.16, 0.26, -0.05);
+    mainL.rotation.z = 0.56;
+    mainL.rotation.x = -0.25;
+    const tineL = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.026, 0.38, 5), accentMat);
+    tineL.position.set(-0.28, 0.42, 0.06);
+    tineL.rotation.z = 0.2;
+    tineL.rotation.x = 0.45;
+    antL.add(mainL, tineL);
+    const antR = antL.clone();
+    antR.scale.x = -1;
+    antR.position.x = 0.14;
+    head.add(antL, antR);
+  } else if (isDrake) {
+    const hornGeo = new THREE.ConeGeometry(0.055, 0.44, 6);
+    const hL = new THREE.Mesh(hornGeo, accentMat);
+    hL.position.set(-0.18, 0.32, -0.08);
+    hL.rotation.x = -0.95;
+    hL.rotation.z = 0.25;
+    const hR = hL.clone();
+    hR.position.x = 0.18;
+    hR.rotation.z = -0.25;
+    head.add(hL, hR);
+
+    const belly = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.24, 0.9, 6, 10),
+      accentMat
+    );
+    belly.rotation.x = Math.PI / 2;
+    belly.position.set(0, -0.28, 0.04);
+    body.add(belly);
+  }
+
+  // Folded / flapping wings for Embercore Drake
+  let wingL: THREE.Group | undefined;
+  let wingR: THREE.Group | undefined;
+  if (isDrake) {
+    const wingMat = new THREE.MeshStandardMaterial({
+      color: '#cf4e27',
+      emissive: '#ff6a26',
+      emissiveIntensity: 0.22,
+      roughness: 0.65,
+      side: THREE.DoubleSide,
+    });
+    const wingGeo = new THREE.ConeGeometry(0.75, 1.35, 3);
+    wingL = new THREE.Group();
+    wingL.position.set(-0.34, 0.28, 0.22);
+    const wMeshL = new THREE.Mesh(wingGeo, wingMat);
+    wMeshL.scale.set(0.14, 1, 0.85);
+    wMeshL.rotation.z = Math.PI * 0.46;
+    wMeshL.rotation.y = 0.35;
+    wMeshL.position.set(-0.56, 0.14, -0.22);
+    wingL.add(wMeshL);
+    wingR = wingL.clone();
+    wingR.position.x = 0.34;
+    wingR.scale.x = -1;
+    body.add(wingL, wingR);
+  }
+
+  // Tail pivot
+  tail.position.set(0, isHorse || isStag ? 0.12 : 0.04, -bodyLen * 0.5);
+  body.add(tail);
+  const tailMesh = new THREE.Mesh(
+    new THREE.CapsuleGeometry(isStag ? 0.08 : isDrake ? 0.1 : 0.095, isStag ? 0.22 : isDrake ? 0.85 : 0.62, 6, 8),
+    isHorse || isWolf ? darkMat : bodyMat
+  );
+  tailMesh.rotation.x = isStag ? -0.35 : isPanther ? 1.15 : 0.85;
+  tailMesh.position.set(0, isPanther ? -0.14 : -0.22, isStag ? -0.1 : -0.32);
+  tail.add(tailMesh);
+  if (isPanther || isDrake) {
+    const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), accentMat);
+    tip.position.set(0, isPanther ? -0.24 : -0.44, isPanther ? -0.62 : -0.68);
+    tail.add(tip);
+  }
+
+  // 4 Articulated legs [FL, FR, BL, BR]
+  const legLen = bodyH - 0.05;
+  const legCoords: [number, number][] = [
+    [-0.25, bodyLen * 0.32],
+    [0.25, bodyLen * 0.32],
+    [-0.25, -bodyLen * 0.3],
+    [0.25, -bodyLen * 0.3],
+  ];
+  legCoords.forEach(([lx, lz]) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(lx, bodyH - 0.04, lz);
+    const upper = new THREE.Mesh(
+      new THREE.CapsuleGeometry(isStag ? 0.08 : isDrake ? 0.125 : 0.105, legLen * 0.68, 6, 8),
+      bodyMat
+    );
+    upper.position.y = -legLen * 0.45;
+    upper.castShadow = true;
+    const hoof = new THREE.Mesh(
+      new THREE.CylinderGeometry(isHorse || isStag ? 0.09 : 0.11, isHorse || isStag ? 0.11 : 0.12, 0.16, 8),
+      darkMat
+    );
+    hoof.position.y = -legLen * 0.9;
+    pivot.add(upper, hoof);
+    root.add(pivot);
+    legs.push(pivot);
+  });
+
+  // Subtle ground aura ring for rare/epic/legendary mounts
+  let auraRing: THREE.Mesh | undefined;
+  if (isStag || isDrake || isPanther) {
+    auraRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.18, 32),
+      new THREE.MeshBasicMaterial({
+        color: def.accentColor,
+        transparent: true,
+        opacity: 0.38,
+        side: THREE.DoubleSide,
+      })
+    );
+    auraRing.rotation.x = -Math.PI / 2;
+    auraRing.position.y = 0.06;
+    root.add(auraRing);
+  }
+
+  const dispose = () => {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+  };
+
+  return { root, body, head, tail, legs, wingL, wingR, auraRing, saddleY, dispose };
 }
 

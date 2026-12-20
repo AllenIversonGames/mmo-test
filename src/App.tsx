@@ -14,6 +14,8 @@ import {
   ITEMS,
   LORE_MONUMENTS,
   MAX_LEVEL,
+  MOUNTS,
+  MOUNT_UNLOCK_LEVEL,
   NPCS,
   OVERWORLD_SPAWNS,
   QUESTS,
@@ -72,6 +74,7 @@ import type {
   GuildData,
   HudSnapshot,
   InventoryItem,
+  MountId,
   QuestMapArea,
   QuestProgress,
   SceneId,
@@ -113,6 +116,8 @@ const INITIAL_HUD: HudSnapshot = {
   comboTimer: 0,
   comboBanner: null,
   activeEvent: null,
+  mounted: false,
+  activeMountId: null,
 };
 
 function addItemsToInventory(inv: InventoryItem[], itemId: string, qty = 1): InventoryItem[] {
@@ -212,7 +217,7 @@ export default function App() {
       id: 'sys_init',
       channel: 'system',
       sender: 'Realm',
-      text: 'Welcome to Adventures of Questing v0.1.2. Connect to a live server for up to 50-player multiplayer.',
+      text: 'Welcome to Adventures of Questing v0.1.3. Reach Level 10 to unlock mounts (Z), or connect to a live realm for multiplayer.',
       timestamp: Date.now(),
     },
   ]);
@@ -270,6 +275,7 @@ export default function App() {
       yaw: snap.playerYaw,
       hp: snap.hp,
       maxHp: snap.maxHp,
+      mountId: snap.mounted ? snap.activeMountId : null,
     }),
     [hud, testAccount]
   );
@@ -327,7 +333,20 @@ export default function App() {
   useEffect(() => {
     if (screen !== 'playing' || !activeChar || !mpConnected) return;
     networkAdapter.sendPosition(buildLocalSnapshot(activeChar, hud));
-  }, [screen, activeChar, mpConnected, hud.playerX, hud.playerZ, hud.playerYaw, hud.hp, hud.sceneId, buildLocalSnapshot, hud]);
+  }, [
+    screen,
+    activeChar,
+    mpConnected,
+    hud.playerX,
+    hud.playerZ,
+    hud.playerYaw,
+    hud.hp,
+    hud.sceneId,
+    hud.mounted,
+    hud.activeMountId,
+    buildLocalSnapshot,
+    hud,
+  ]);
 
   const applyCharUpdate = useCallback(
     (updater: (prev: CharacterSaveData) => CharacterSaveData, persist = false) => {
@@ -382,10 +401,21 @@ export default function App() {
         if (next.crafts >= 10) unlockTitle('t_artisan');
         if (next.level >= 10) unlockTitle('t_legend');
 
+        // Auto-unlock starter mount upon reaching Level 10
+        const unlockedMounts = new Set<MountId>(next.unlockedMounts);
+        let activeMountId: MountId | null = next.activeMountId;
+        if (next.level >= MOUNT_UNLOCK_LEVEL && !unlockedMounts.has('oakhaven_steed')) {
+          unlockedMounts.add('oakhaven_steed');
+          if (!activeMountId) activeMountId = 'oakhaven_steed';
+          pushToast('Level 10 reached! Mounts unlocked: Oakhaven Charger (press Z)', 'loot');
+        }
+
         next = evaluateQuestCompletion({
           ...next,
           unlockedClasses: Array.from(unlocked),
           unlockedTitles: Array.from(titles),
+          unlockedMounts: Array.from(unlockedMounts),
+          activeMountId,
         });
         engineRef.current?.syncCharacterData(next);
         if (persist) {
@@ -965,6 +995,43 @@ export default function App() {
     }, true);
   };
 
+  const handleUnlockMount = (mountId: MountId) => {
+    const def = MOUNTS[mountId];
+    if (!def) return;
+    applyCharUpdate((prev) => {
+      if (prev.level < def.levelReq) {
+        pushToast(`Requires Level ${def.levelReq} to unlock mounts`, 'warn');
+        return prev;
+      }
+      if (prev.unlockedMounts.includes(mountId)) {
+        return { ...prev, activeMountId: mountId };
+      }
+      if (prev.gold < def.costGold) {
+        pushToast(`Need ${def.costGold}g to unlock ${def.name}`, 'warn');
+        return prev;
+      }
+      soundEngine.sfxLevelUp();
+      pushToast(`Unlocked ${def.name}! Equipped (press Z outdoors)`, 'loot');
+      return {
+        ...prev,
+        gold: prev.gold - def.costGold,
+        unlockedMounts: [...prev.unlockedMounts, mountId],
+        activeMountId: mountId,
+      };
+    }, true);
+  };
+
+  const handleSelectMount = (mountId: MountId) => {
+    const def = MOUNTS[mountId];
+    if (!def) return;
+    soundEngine.sfxUi();
+    applyCharUpdate((prev) => {
+      if (!prev.unlockedMounts.includes(mountId)) return prev;
+      pushToast(`Active mount set to ${def.name}`, 'info');
+      return { ...prev, activeMountId: mountId };
+    }, true);
+  };
+
   const handleClaimAchievement = (achId: string) => {
     const def = ACHIEVEMENTS.find((a) => a.id === achId);
     if (!def) return;
@@ -1366,6 +1433,10 @@ export default function App() {
           onTurnInQuest={() => {}}
           onTrackQuest={() => {}}
           onSwitchClass={() => {}}
+          mounted={false}
+          onUnlockMount={() => {}}
+          onSelectMount={() => {}}
+          onToggleMount={() => {}}
           onFastTravel={() => {}}
           onEnterDungeon={() => {}}
           onTriggerEvent={() => {}}
@@ -1424,6 +1495,7 @@ export default function App() {
             onBlock={() => engineRef.current?.triggerBlock()}
             onDodge={() => engineRef.current?.triggerDodge()}
             onJump={() => engineRef.current?.triggerJump()}
+            onToggleMount={() => engineRef.current?.toggleMount()}
             onCycleTarget={() => engineRef.current?.cycleTarget()}
             onInteract={() => engineRef.current?.triggerInteract()}
             onUsePotion={handleUseItem}
@@ -1533,6 +1605,10 @@ export default function App() {
             onTurnInQuest={handleTurnInQuest}
             onTrackQuest={(qid) => applyCharUpdate((p) => ({ ...p, trackedQuestId: qid }), true)}
             onSwitchClass={handleSwitchClass}
+            mounted={hud.mounted}
+            onUnlockMount={handleUnlockMount}
+            onSelectMount={handleSelectMount}
+            onToggleMount={() => engineRef.current?.toggleMount()}
             onFastTravel={(zid) => engineRef.current?.teleportToZone(zid)}
             onEnterDungeon={(did) => engineRef.current?.enterDungeon(did)}
             onTriggerEvent={() => engineRef.current?.triggerWorldEvent()}

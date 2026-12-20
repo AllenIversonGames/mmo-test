@@ -29,6 +29,13 @@ const VALID_CLASSES = new Set([
   'sunblade',
   'spellblade',
 ]);
+const VALID_MOUNTS = new Set([
+  'oakhaven_steed',
+  'shadow_wolf',
+  'frost_stag',
+  'ember_drake',
+  'aether_panther',
+]);
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -117,6 +124,7 @@ interface ShardPlayer {
   yaw: number;
   hp: number;
   maxHp: number;
+  mountId: string | null;
   partyId: string | null;
   lastSeq: number;
   lastMoveAt: number;
@@ -192,6 +200,7 @@ export class RealmShard implements DurableObject {
       yaw: Number(p.yaw.toFixed(3)),
       hp: p.hp,
       maxHp: p.maxHp,
+      mountId: p.mountId,
       seq: p.lastSeq,
     };
   }
@@ -364,7 +373,7 @@ export class RealmShard implements DurableObject {
         ok: true,
         runtime: 'cloudflare-workers-websocketpair',
         name: 'Adventures of Questing — Valenreach Test Realm',
-        version: '0.1.2',
+        version: '0.1.3',
         onlinePlayers: this.players.size,
         maxPlayers: MAX_PLAYERS,
         trackedEnemies: this.enemies.size,
@@ -452,6 +461,7 @@ export class RealmShard implements DurableObject {
           yaw: cleanNum(msg.yaw, -Math.PI * 4, Math.PI * 4, Math.PI),
           hp: Math.floor(cleanNum(msg.hp, 1, 100000, 200)),
           maxHp: Math.floor(cleanNum(msg.maxHp, 1, 100000, 200)),
+          mountId: typeof msg.mountId === 'string' && VALID_MOUNTS.has(msg.mountId) ? msg.mountId : null,
           partyId: existing?.partyId ?? null,
           lastSeq: 0,
           lastMoveAt: 0,
@@ -516,6 +526,9 @@ export class RealmShard implements DurableObject {
         p.maxHp = Math.floor(cleanNum(msg.maxHp, 1, 100000, p.maxHp));
         if (msg.level !== undefined) p.level = Math.floor(cleanNum(msg.level, 1, 99, p.level));
         if (typeof msg.classId === 'string' && VALID_CLASSES.has(msg.classId)) p.classId = msg.classId;
+        if (msg.mountId !== undefined) {
+          p.mountId = typeof msg.mountId === 'string' && VALID_MOUNTS.has(msg.mountId) ? msg.mountId : null;
+        }
         this.dirtyPlayers = true;
 
         if (p.sceneId !== prevScene) {
@@ -749,7 +762,7 @@ export default {
       {
         ok: true,
         service: 'Adventures of Questing — Valenreach Realm Worker',
-        version: '0.1.2',
+        version: '0.1.3',
         endpoints: ['/api/health', '/api/login (POST)', '/ws (WebSocketPair)'],
       },
       200

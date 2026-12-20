@@ -8,6 +8,8 @@ import {
   GATHER_NODES,
   ITEMS,
   LORE_MONUMENTS,
+  MOUNTS,
+  MOUNT_UNLOCK_LEVEL,
   NPCS,
   OVERWORLD_SPAWNS,
   ZONES,
@@ -30,6 +32,7 @@ import {
   buildGatherNodeModel,
   buildLoreMonumentModel,
   buildMedievalHouse,
+  buildMountModel,
   buildNpcModel,
   buildPirateShip,
   buildStylizedTree,
@@ -38,6 +41,7 @@ import {
   updateCharacterRigEquipment,
   type CharacterRig,
   type EnemyVisual,
+  type MountVisual,
 } from './models';
 import {
   CHESTS,
@@ -70,6 +74,7 @@ import type {
   InteractPrompt,
   InventoryItem,
   LoreDef,
+  MountId,
   ProjectedEntity,
   QuestMapArea,
   SceneId,
@@ -274,9 +279,14 @@ export class GameEngine {
   private fireMeshes: THREE.Mesh[] = [];
 
   private playerRig: CharacterRig | null = null;
+  private mountVisual: MountVisual | null = null;
+  private mounted = false;
+  private mountedId: MountId | null = null;
+  private mountPhase = 0;
+  private mountDustTimer = 0;
   private creatorRig: CharacterRig | null = null;
   private npcVisuals: Map<string, THREE.Group> = new Map();
-  private remotePlayers: Map<string, { rig: CharacterRig; data: RemotePlayerSnapshot; x: number; y: number; z: number; yaw: number; walkPhase: number; visualKey: string; lastSeq: number }> = new Map();
+  private remotePlayers: Map<string, { rig: CharacterRig; mountVisual: MountVisual | null; mountId: MountId | null; data: RemotePlayerSnapshot; x: number; y: number; z: number; yaw: number; walkPhase: number; visualKey: string; lastSeq: number }> = new Map();
   private multiplayerActive = false;
   private enemies: ActiveEnemy[] = [];
   private chests: ChestRuntime[] = [];
@@ -1367,6 +1377,7 @@ export class GameEngine {
   }
 
   setModeMenu() {
+    this.dismount(true);
     this.paused = false;
     this.keys.clear();
     this.setSceneVisibility('overworld', 'menu');
@@ -1446,6 +1457,7 @@ export class GameEngine {
     this.camYaw = 0;
     this.currentBiome = char.sceneId === 'overworld' ? getBiomeAt(this.px, this.pz) : 'meadow';
 
+    this.dismount(true);
     this.rebuildPlayerRig();
     this.setSceneVisibility(char.sceneId, 'playing');
     this.spawnSceneEnemies(char.sceneId);
@@ -1467,7 +1479,75 @@ export class GameEngine {
     if (this.playerRig) {
       updateCharacterRigEquipment(this.playerRig, char.appearance, char.equipped);
     }
+    if (this.mounted && char.activeMountId && char.activeMountId !== this.mountedId && char.unlockedMounts.includes(char.activeMountId)) {
+      this.attachLocalMount(char.activeMountId);
+    } else if (this.mounted && (!char.activeMountId || !char.unlockedMounts.includes(char.activeMountId))) {
+      this.dismount(true);
+    }
     this.refreshLoreVisibility();
+  }
+
+  private attachLocalMount(mountId: MountId) {
+    if (this.mountVisual) {
+      this.mountVisual.root.parent?.remove(this.mountVisual.root);
+      this.mountVisual.dispose();
+      this.mountVisual = null;
+    }
+    const mv = buildMountModel(mountId, this.textures);
+    mv.root.position.set(this.px, this.py, this.pz);
+    mv.root.rotation.y = this.pYaw;
+    this.scene.add(mv.root);
+    this.mountVisual = mv;
+    this.mounted = true;
+    this.mountedId = mountId;
+    this.mountDustTimer = 0;
+  }
+
+  dismount(silent = false) {
+    if (!this.mounted && !this.mountVisual) return;
+    if (this.mountVisual) {
+      this.mountVisual.root.parent?.remove(this.mountVisual.root);
+      this.mountVisual.dispose();
+      this.mountVisual = null;
+    }
+    this.mounted = false;
+    this.mountedId = null;
+    if (this.playerRig) {
+      this.playerRig.body.position.y = 0;
+      this.playerRig.leftLeg.rotation.set(0, 0, 0);
+      this.playerRig.rightLeg.rotation.set(0, 0, 0);
+    }
+    if (!silent) {
+      this.spawnBurst(this.px, this.py + 0.8, this.pz, '#e8dcc0', 8, 2.4);
+    }
+  }
+
+  toggleMount() {
+    if (this.mode !== 'playing' || this.paused || this.isDead || !this.character) return;
+    if (this.mounted) {
+      this.dismount(false);
+      soundEngine.sfxDodge();
+      this.callbacks.onToast('Dismounted', 'info');
+      return;
+    }
+    if (this.character.level < MOUNT_UNLOCK_LEVEL) {
+      this.callbacks.onToast(`Mounts unlock at Level ${MOUNT_UNLOCK_LEVEL}! (Current: Lv ${this.character.level})`, 'warn');
+      return;
+    }
+    if (this.sceneId !== 'overworld') {
+      this.callbacks.onToast('Mounts cannot be summoned inside dungeons.', 'warn');
+      return;
+    }
+    const mountId =
+      this.character.activeMountId && this.character.unlockedMounts.includes(this.character.activeMountId)
+        ? this.character.activeMountId
+        : this.character.unlockedMounts[0] ?? 'oakhaven_steed';
+    const def = MOUNTS[mountId] ?? MOUNTS.oakhaven_steed;
+    this.attachLocalMount(mountId);
+    soundEngine.sfxMagic();
+    this.spawnRingPulse(this.px, this.py + 0.15, this.pz, 2.4, def.accentColor);
+    this.spawnBurst(this.px, this.py + 0.9, this.pz, def.accentColor, 14, 3.8);
+    this.callbacks.onToast(`Mounted ${def.name} (+${Math.round((def.speedMult - 1) * 100)}% speed)`, 'loot');
   }
 
   private refreshLoreVisibility() {
@@ -1644,6 +1724,8 @@ export class GameEngine {
         this.scene.add(rig.root);
         this.remotePlayers.set(p.playerId, {
           rig,
+          mountVisual: null,
+          mountId: null,
           data: p,
           x: p.x,
           y: p.y,
@@ -1659,6 +1741,10 @@ export class GameEngine {
       if (!seen.has(id)) {
         entry.rig.root.parent?.remove(entry.rig.root);
         entry.rig.dispose();
+        if (entry.mountVisual) {
+          entry.mountVisual.root.parent?.remove(entry.mountVisual.root);
+          entry.mountVisual.dispose();
+        }
         this.remotePlayers.delete(id);
       }
     }
@@ -1668,6 +1754,10 @@ export class GameEngine {
     for (const [, entry] of this.remotePlayers) {
       entry.rig.root.parent?.remove(entry.rig.root);
       entry.rig.dispose();
+      if (entry.mountVisual) {
+        entry.mountVisual.root.parent?.remove(entry.mountVisual.root);
+        entry.mountVisual.dispose();
+      }
     }
     this.remotePlayers.clear();
   }
@@ -1822,6 +1912,10 @@ export class GameEngine {
   }
 
   enterDungeon(dungeonId: DungeonId = 'hollow_crypt') {
+    if (this.mounted) {
+      this.dismount(true);
+      this.callbacks.onToast('Dismounted inside the dungeon.', 'info');
+    }
     this.targetedEnemyId = null;
     this.clearTransientFx();
     this.openedChestIds.delete('chest_dungeon_ward');
@@ -1876,6 +1970,7 @@ export class GameEngine {
 
   triggerBasicAttack() {
     if (this.mode !== 'playing' || this.paused || !this.character || this.isDead || this.basicAtkCooldown > 0) return;
+    if (this.mounted) this.dismount(true);
     soundEngine.unlock();
     const cls = CLASSES[this.character.classId];
     const stats = computeCharacterStats(this.character);
@@ -1940,6 +2035,7 @@ export class GameEngine {
 
   triggerAbility(slotIndex: number) {
     if (this.mode !== 'playing' || this.paused || !this.character || this.isDead) return;
+    if (this.mounted) this.dismount(true);
     soundEngine.unlock();
     const cls = CLASSES[this.character.classId];
     const ability: AbilityDef | undefined = cls.abilities[slotIndex];
@@ -2097,6 +2193,7 @@ export class GameEngine {
     if (!prompt) return;
 
     if (prompt.kind === 'npc') {
+      if (this.mounted) this.dismount(true);
       soundEngine.sfxNpc();
       this.callbacks.onInteractNpc(prompt.id);
     } else if (prompt.kind === 'portal') {
@@ -2765,8 +2862,12 @@ export class GameEngine {
 
     // Movement
     const stats = computeCharacterStats(this.character);
+    const activeMountDef = this.mounted && this.mountedId ? MOUNTS[this.mountedId] : null;
+    const effectiveSpeed = activeMountDef ? stats.speed * activeMountDef.speedMult : stats.speed;
     let moving = false;
+    let turnRate = 0;
     if (this.dodgeTimer > 0) {
+      if (this.mounted) this.dismount(true);
       this.dodgeTimer -= dt;
       this.movePlayerBy(this.dodgeDirX * 19.5 * dt, this.dodgeDirZ * 19.5 * dt);
       moving = true;
@@ -2774,13 +2875,14 @@ export class GameEngine {
       const { mx, mz } = this.getMoveVector();
       if (Math.hypot(mx, mz) > 0.05) {
         moving = true;
-        this.movePlayerBy(mx * stats.speed * dt, mz * stats.speed * dt);
+        this.movePlayerBy(mx * effectiveSpeed * dt, mz * effectiveSpeed * dt);
         // CRITICAL FIX: character front is +Z, so desiredYaw = atan2(mx, mz)
         const desiredYaw = Math.atan2(mx, mz);
         let diff = desiredYaw - this.pYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.pYaw += diff * Math.min(1, dt * 12);
+        turnRate = Math.max(-1, Math.min(1, diff));
+        this.pYaw += diff * Math.min(1, dt * (activeMountDef ? 9.5 : 12));
       }
     }
 
@@ -2798,27 +2900,86 @@ export class GameEngine {
       this.py = THREE.MathUtils.damp(this.py, groundY, 18, dt);
     }
 
-    // Animate player rig
-    this.playerRig.root.position.set(this.px, this.py, this.pz);
-    this.playerRig.root.rotation.y = this.pYaw;
-    // Lean forward (+X tilts +Y toward +Z) during dodge roll
-    this.playerRig.body.rotation.x = this.dodgeTimer > 0 ? 0.45 : THREE.MathUtils.damp(this.playerRig.body.rotation.x, 0, 12, dt);
+    // Animate mounted rider + 3D mount OR on-foot character rig
+    if (this.mounted && this.mountVisual && activeMountDef) {
+      const mv = this.mountVisual;
+      mv.root.position.set(this.px, this.py, this.pz);
+      mv.root.rotation.y = this.pYaw;
+      mv.body.rotation.z = THREE.MathUtils.damp(mv.body.rotation.z, -turnRate * 0.14, 10, dt);
 
-    if (moving) {
-      this.walkPhase += dt * (stats.speed * 1.45);
-      const sw = Math.sin(this.walkPhase) * 0.65;
-      this.playerRig.leftLeg.rotation.x = sw;
-      this.playerRig.rightLeg.rotation.x = -sw;
-      this.playerRig.leftArm.rotation.x = -sw * 0.5;
-      this.playerRig.rightArm.rotation.x = this.attackSwingTimer > 0 ? -1.8 : sw * 0.5;
-      this.playerRig.body.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.09;
-      this.playerRig.capeMesh.rotation.x = -0.34 - Math.sin(this.walkPhase) * 0.08; // trail backwards (-Z)
+      if (moving) {
+        this.mountPhase += dt * (effectiveSpeed * 1.15);
+        const gal = Math.sin(this.mountPhase);
+        const galOpp = Math.sin(this.mountPhase + Math.PI);
+        const galDiag = Math.sin(this.mountPhase + 0.6);
+        const galDiagOpp = Math.sin(this.mountPhase + Math.PI + 0.6);
+        mv.legs[0].rotation.x = gal * 0.62;
+        mv.legs[1].rotation.x = galDiag * 0.62;
+        mv.legs[2].rotation.x = galDiagOpp * 0.58;
+        mv.legs[3].rotation.x = galOpp * 0.58;
+        mv.body.rotation.x = Math.cos(this.mountPhase) * 0.08;
+        mv.head.rotation.x = Math.sin(this.mountPhase) * 0.08;
+        mv.tail.rotation.y = Math.sin(this.mountPhase * 0.5) * 0.28;
+        if (mv.wingL && mv.wingR) {
+          mv.wingL.rotation.z = 0.28 + Math.sin(this.mountPhase * 1.1) * 0.35;
+          mv.wingR.rotation.z = -0.28 - Math.sin(this.mountPhase * 1.1) * 0.35;
+        }
+        // Subtle gallop hoof-dust puffs
+        this.mountDustTimer -= dt;
+        if (this.isGrounded && this.mountDustTimer <= 0) {
+          this.mountDustTimer = 0.16;
+          this.spawnBurst(this.px, this.py + 0.12, this.pz, activeMountDef.dustColor, 3, 1.5);
+        }
+      } else {
+        mv.legs.forEach((l) => (l.rotation.x = THREE.MathUtils.damp(l.rotation.x, 0, 10, dt)));
+        mv.body.rotation.x = THREE.MathUtils.damp(mv.body.rotation.x, 0, 10, dt);
+        mv.head.rotation.x = Math.sin(this.elapsed * 2.0) * 0.05;
+        mv.tail.rotation.y = Math.sin(this.elapsed * 2.6) * 0.18;
+        if (mv.wingL && mv.wingR) {
+          mv.wingL.rotation.z = Math.sin(this.elapsed * 2.2) * 0.08;
+          mv.wingR.rotation.z = -Math.sin(this.elapsed * 2.2) * 0.08;
+        }
+      }
+      if (mv.auraRing) {
+        mv.auraRing.rotation.z += dt * 1.1;
+      }
+
+      const gallopBob = moving ? Math.abs(Math.sin(this.mountPhase)) * 0.07 : Math.sin(this.elapsed * 2.0) * 0.02;
+      this.playerRig.root.position.set(this.px, this.py + mv.saddleY - 0.78 + gallopBob, this.pz);
+      this.playerRig.root.rotation.y = this.pYaw;
+      this.playerRig.body.rotation.x = moving ? 0.14 : 0.04;
+      this.playerRig.body.rotation.z = mv.body.rotation.z * 0.7;
+      this.playerRig.leftLeg.rotation.set(-0.55, 0, 0.42);
+      this.playerRig.rightLeg.rotation.set(-0.55, 0, -0.42);
+      this.playerRig.leftArm.rotation.x = -0.58;
+      this.playerRig.rightArm.rotation.x = -0.58;
+      this.playerRig.body.position.y = 0;
+      this.playerRig.capeMesh.rotation.x = moving ? -0.62 - Math.sin(this.mountPhase) * 0.09 : -0.22;
     } else {
-      this.playerRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLeg.rotation.x, 0, 10, dt);
-      this.playerRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLeg.rotation.x, 0, 10, dt);
-      this.playerRig.leftArm.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArm.rotation.x, 0, 10, dt);
-      this.playerRig.body.position.y = Math.sin(this.elapsed * 2.2) * 0.025;
-      this.playerRig.capeMesh.rotation.x = -0.14 - Math.sin(this.elapsed * 2.0) * 0.04;
+      this.playerRig.root.position.set(this.px, this.py, this.pz);
+      this.playerRig.root.rotation.y = this.pYaw;
+      // Lean forward (+X tilts +Y toward +Z) during dodge roll
+      this.playerRig.body.rotation.x = this.dodgeTimer > 0 ? 0.45 : THREE.MathUtils.damp(this.playerRig.body.rotation.x, 0, 12, dt);
+      this.playerRig.body.rotation.z = THREE.MathUtils.damp(this.playerRig.body.rotation.z, 0, 10, dt);
+      this.playerRig.leftLeg.rotation.z = THREE.MathUtils.damp(this.playerRig.leftLeg.rotation.z, 0, 12, dt);
+      this.playerRig.rightLeg.rotation.z = THREE.MathUtils.damp(this.playerRig.rightLeg.rotation.z, 0, 12, dt);
+
+      if (moving) {
+        this.walkPhase += dt * (stats.speed * 1.45);
+        const sw = Math.sin(this.walkPhase) * 0.65;
+        this.playerRig.leftLeg.rotation.x = sw;
+        this.playerRig.rightLeg.rotation.x = -sw;
+        this.playerRig.leftArm.rotation.x = -sw * 0.5;
+        this.playerRig.rightArm.rotation.x = this.attackSwingTimer > 0 ? -1.8 : sw * 0.5;
+        this.playerRig.body.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.09;
+        this.playerRig.capeMesh.rotation.x = -0.34 - Math.sin(this.walkPhase) * 0.08; // trail backwards (-Z)
+      } else {
+        this.playerRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLeg.rotation.x, 0, 10, dt);
+        this.playerRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLeg.rotation.x, 0, 10, dt);
+        this.playerRig.leftArm.rotation.x = THREE.MathUtils.damp(this.playerRig.leftArm.rotation.x, 0, 10, dt);
+        this.playerRig.body.position.y = Math.sin(this.elapsed * 2.2) * 0.025;
+        this.playerRig.capeMesh.rotation.x = -0.14 - Math.sin(this.elapsed * 2.0) * 0.04;
+      }
     }
 
     if (this.attackSwingTimer > 0) {
@@ -2831,17 +2992,36 @@ export class GameEngine {
       this.playerRig.rightArm.rotation.x = -2.0;
       this.playerRig.leftArm.rotation.x = -1.6;
       this.playerRig.rightArm.rotation.z = 0;
-    } else if (!moving) {
+    } else if (!moving && !this.mounted) {
       this.playerRig.rightArm.rotation.x = THREE.MathUtils.damp(this.playerRig.rightArm.rotation.x, -0.15, 10, dt);
       this.playerRig.rightArm.rotation.z = THREE.MathUtils.damp(this.playerRig.rightArm.rotation.z, 0, 10, dt);
     }
 
-    // Smoothly interpolate & animate connected remote multiplayer players
+    // Smoothly interpolate & animate connected remote multiplayer players (and their mounts!)
     if (this.remotePlayers.size > 0) {
       for (const [, rp] of this.remotePlayers) {
         const sameScene = rp.data.sceneId === this.sceneId;
         rp.rig.root.visible = sameScene;
+        if (rp.mountVisual) rp.mountVisual.root.visible = sameScene;
         if (!sameScene) continue;
+
+        const wantMount = rp.data.mountId && MOUNTS[rp.data.mountId] ? rp.data.mountId : null;
+        if (wantMount !== rp.mountId) {
+          if (rp.mountVisual) {
+            rp.mountVisual.root.parent?.remove(rp.mountVisual.root);
+            rp.mountVisual.dispose();
+            rp.mountVisual = null;
+          }
+          rp.mountId = wantMount;
+          if (wantMount) {
+            const mv = buildMountModel(wantMount, this.textures);
+            mv.root.position.set(rp.x, rp.y, rp.z);
+            mv.root.rotation.y = rp.yaw;
+            this.scene.add(mv.root);
+            rp.mountVisual = mv;
+          }
+        }
+
         const dx = rp.data.x - rp.x;
         const dz = rp.data.z - rp.z;
         const dist = Math.hypot(dx, dz);
@@ -2862,24 +3042,56 @@ export class GameEngine {
           while (dyaw < -Math.PI) dyaw += Math.PI * 2;
           rp.yaw += dyaw * Math.min(1, dt * 12);
         }
-        rp.rig.root.position.set(rp.x, rp.y, rp.z);
-        rp.rig.root.rotation.y = rp.yaw;
-        if (movingRemote) {
-          rp.walkPhase += dt * 9.5;
-          const sw = Math.sin(rp.walkPhase) * 0.58;
-          rp.rig.leftLeg.rotation.x = sw;
-          rp.rig.rightLeg.rotation.x = -sw;
-          rp.rig.leftArm.rotation.x = -sw * 0.45;
-          rp.rig.rightArm.rotation.x = sw * 0.45;
-          rp.rig.body.position.y = Math.abs(Math.sin(rp.walkPhase)) * 0.07;
-          rp.rig.capeMesh.rotation.x = -0.32 - Math.sin(rp.walkPhase) * 0.07;
+
+        if (rp.mountVisual) {
+          const mv = rp.mountVisual;
+          mv.root.position.set(rp.x, rp.y, rp.z);
+          mv.root.rotation.y = rp.yaw;
+          if (movingRemote) {
+            rp.walkPhase += dt * 11.5;
+            mv.legs[0].rotation.x = Math.sin(rp.walkPhase) * 0.58;
+            mv.legs[1].rotation.x = Math.sin(rp.walkPhase + 0.6) * 0.58;
+            mv.legs[2].rotation.x = Math.sin(rp.walkPhase + Math.PI + 0.6) * 0.55;
+            mv.legs[3].rotation.x = Math.sin(rp.walkPhase + Math.PI) * 0.55;
+            mv.body.rotation.x = Math.cos(rp.walkPhase) * 0.06;
+            if (mv.wingL && mv.wingR) {
+              mv.wingL.rotation.z = 0.25 + Math.sin(rp.walkPhase) * 0.3;
+              mv.wingR.rotation.z = -0.25 - Math.sin(rp.walkPhase) * 0.3;
+            }
+          } else {
+            mv.legs.forEach((l) => (l.rotation.x = THREE.MathUtils.damp(l.rotation.x, 0, 10, dt)));
+            mv.body.rotation.x = THREE.MathUtils.damp(mv.body.rotation.x, 0, 10, dt);
+          }
+          if (mv.auraRing) mv.auraRing.rotation.z += dt * 1.1;
+          rp.rig.root.position.set(rp.x, rp.y + mv.saddleY - 0.78, rp.z);
+          rp.rig.root.rotation.y = rp.yaw;
+          rp.rig.leftLeg.rotation.set(-0.55, 0, 0.42);
+          rp.rig.rightLeg.rotation.set(-0.55, 0, -0.42);
+          rp.rig.leftArm.rotation.x = -0.55;
+          rp.rig.rightArm.rotation.x = -0.55;
+          rp.rig.capeMesh.rotation.x = movingRemote ? -0.56 : -0.22;
         } else {
-          rp.rig.leftLeg.rotation.x = THREE.MathUtils.damp(rp.rig.leftLeg.rotation.x, 0, 10, dt);
-          rp.rig.rightLeg.rotation.x = THREE.MathUtils.damp(rp.rig.rightLeg.rotation.x, 0, 10, dt);
-          rp.rig.leftArm.rotation.x = THREE.MathUtils.damp(rp.rig.leftArm.rotation.x, 0, 10, dt);
-          rp.rig.rightArm.rotation.x = THREE.MathUtils.damp(rp.rig.rightArm.rotation.x, -0.1, 10, dt);
-          rp.rig.body.position.y = Math.sin(this.elapsed * 2.1 + rp.x) * 0.02;
-          rp.rig.capeMesh.rotation.x = -0.14;
+          rp.rig.root.position.set(rp.x, rp.y, rp.z);
+          rp.rig.root.rotation.y = rp.yaw;
+          rp.rig.leftLeg.rotation.z = 0;
+          rp.rig.rightLeg.rotation.z = 0;
+          if (movingRemote) {
+            rp.walkPhase += dt * 9.5;
+            const sw = Math.sin(rp.walkPhase) * 0.58;
+            rp.rig.leftLeg.rotation.x = sw;
+            rp.rig.rightLeg.rotation.x = -sw;
+            rp.rig.leftArm.rotation.x = -sw * 0.45;
+            rp.rig.rightArm.rotation.x = sw * 0.45;
+            rp.rig.body.position.y = Math.abs(Math.sin(rp.walkPhase)) * 0.07;
+            rp.rig.capeMesh.rotation.x = -0.32 - Math.sin(rp.walkPhase) * 0.07;
+          } else {
+            rp.rig.leftLeg.rotation.x = THREE.MathUtils.damp(rp.rig.leftLeg.rotation.x, 0, 10, dt);
+            rp.rig.rightLeg.rotation.x = THREE.MathUtils.damp(rp.rig.rightLeg.rotation.x, 0, 10, dt);
+            rp.rig.leftArm.rotation.x = THREE.MathUtils.damp(rp.rig.leftArm.rotation.x, 0, 10, dt);
+            rp.rig.rightArm.rotation.x = THREE.MathUtils.damp(rp.rig.rightArm.rotation.x, -0.1, 10, dt);
+            rp.rig.body.position.y = Math.sin(this.elapsed * 2.1 + rp.x) * 0.02;
+            rp.rig.capeMesh.rotation.x = -0.14;
+          }
         }
       }
     }
@@ -2981,17 +3193,23 @@ export class GameEngine {
     this.updateProjectiles(dt);
     this.updateFx(dt);
 
-    // Smooth third-person camera orbit + subtle combat micro-shake
-    this.camDist = THREE.MathUtils.damp(this.camDist, this.targetCamDist, 10, dt);
+    // Smooth third-person camera orbit + mount pullback & gallop FOV polish + combat micro-shake
+    const mountZoomOffset = this.mounted ? 2.1 : 0;
+    const targetFov = this.mounted && moving ? 63 : this.mounted ? 59 : 56;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
+      this.camera.updateProjectionMatrix();
+    }
+    this.camDist = THREE.MathUtils.damp(this.camDist, this.targetCamDist + mountZoomOffset, 9, dt);
     const camX = this.px + Math.sin(this.camYaw) * Math.cos(this.camPitch) * this.camDist;
     const camZ = this.pz + Math.cos(this.camYaw) * Math.cos(this.camPitch) * this.camDist;
-    let camY = this.py + 2.3 + Math.sin(this.camPitch) * this.camDist;
+    let camY = this.py + (this.mounted ? 2.85 : 2.3) + Math.sin(this.camPitch) * this.camDist;
     const floorUnderCam = getGroundHeight(camX, camZ, this.sceneId);
     camY = Math.max(floorUnderCam + 0.9, camY);
     const sx = this.shakeIntensity > 0 ? (Math.random() - 0.5) * this.shakeIntensity : 0;
     const sy = this.shakeIntensity > 0 ? (Math.random() - 0.5) * this.shakeIntensity : 0;
     this.camera.position.lerp(_vec3.set(camX + sx, camY + sy, camZ), Math.min(1, dt * 12));
-    this.camera.lookAt(this.px, this.py + 1.55, this.pz);
+    this.camera.lookAt(this.px, this.py + (this.mounted ? 2.05 : 1.55), this.pz);
 
     // Keep shadow frustum centered near player
     this.sunLight.position.set(this.px + 28, this.py + 44, this.pz + 24);
@@ -3354,7 +3572,7 @@ export class GameEngine {
       if (rp.data.sceneId !== this.sceneId) return;
       const d = Math.hypot(rp.x - this.px, rp.z - this.pz);
       if (d > 48) return;
-      _proj.set(rp.x, rp.y + 2.45, rp.z).project(this.camera);
+      _proj.set(rp.x, rp.y + (rp.mountVisual ? 3.15 : 2.45), rp.z).project(this.camera);
       if (_proj.z > 1) return;
       projected.push({
         id: `rp_${rp.data.playerId}`,
@@ -3425,6 +3643,8 @@ export class GameEngine {
       comboTimer: this.comboTimer,
       comboBanner: this.comboBanner,
       activeEvent: this.activeEvent,
+      mounted: this.mounted,
+      activeMountId: this.mounted ? this.mountedId : this.character.activeMountId,
     });
   }
 
@@ -3456,6 +3676,8 @@ export class GameEngine {
       this.triggerInteract();
     } else if (e.code === 'KeyR') {
       this.triggerBlock();
+    } else if (e.code === 'KeyZ') {
+      this.toggleMount();
     } else if (e.code === 'Digit1') {
       this.triggerAbility(0);
     } else if (e.code === 'Digit2') {
@@ -3590,6 +3812,7 @@ export class GameEngine {
     el.removeEventListener('contextmenu', this.handleContextMenu);
     el.removeEventListener('webglcontextlost', this.handleContextLost);
     this.clearRemotePlayers();
+    this.dismount(true);
     this.playerRig?.dispose();
     this.creatorRig?.dispose();
     this.textures.dispose();
