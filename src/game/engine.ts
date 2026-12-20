@@ -15,6 +15,7 @@ import {
   getDungeonSpawns,
 } from './data';
 import type { MapMarker } from './minimap';
+import type { RemotePlayerSnapshot } from './network';
 import {
   buildAetherFountain,
   buildCharacterRig,
@@ -254,6 +255,7 @@ export class GameEngine {
   private playerRig: CharacterRig | null = null;
   private creatorRig: CharacterRig | null = null;
   private npcVisuals: Map<string, THREE.Group> = new Map();
+  private remotePlayers: Map<string, { rig: CharacterRig; data: RemotePlayerSnapshot; x: number; y: number; z: number; yaw: number; walkPhase: number; visualKey: string }> = new Map();
   private enemies: ActiveEnemy[] = [];
   private chests: ChestRuntime[] = [];
   private gatherNodes: GatherRuntime[] = [];
@@ -1497,6 +1499,60 @@ export class GameEngine {
     this.questBeaconGroup.visible = true;
   }
 
+  syncRemotePlayers(players: RemotePlayerSnapshot[], localPlayerId: string) {
+    const seen = new Set<string>();
+    for (const p of players) {
+      if (!p?.playerId || p.playerId === localPlayerId) continue;
+      seen.add(p.playerId);
+      const visualKey = `${p.appearance.gender}|${p.appearance.hairStyle}|${p.appearance.hairColor}|${p.appearance.skinTone}|${p.appearance.outfit}|${p.appearance.armorDye ?? ''}|${p.appearance.capeColor ?? ''}|${p.classId}`;
+      const existing = this.remotePlayers.get(p.playerId);
+      if (existing) {
+        if (existing.visualKey !== visualKey) {
+          existing.rig.root.parent?.remove(existing.rig.root);
+          existing.rig.dispose();
+          const rig = buildCharacterRig(p.appearance, {}, this.textures);
+          rig.root.position.set(p.x, p.y, p.z);
+          rig.root.rotation.y = p.yaw;
+          this.scene.add(rig.root);
+          existing.rig = rig;
+          existing.visualKey = visualKey;
+        }
+        existing.data = p;
+      } else {
+        const rig = buildCharacterRig(p.appearance, {}, this.textures);
+        rig.root.position.set(p.x, p.y, p.z);
+        rig.root.rotation.y = p.yaw;
+        rig.root.visible = p.sceneId === this.sceneId;
+        this.scene.add(rig.root);
+        this.remotePlayers.set(p.playerId, {
+          rig,
+          data: p,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          yaw: p.yaw,
+          walkPhase: 0,
+          visualKey,
+        });
+      }
+    }
+    for (const [id, entry] of this.remotePlayers) {
+      if (!seen.has(id)) {
+        entry.rig.root.parent?.remove(entry.rig.root);
+        entry.rig.dispose();
+        this.remotePlayers.delete(id);
+      }
+    }
+  }
+
+  clearRemotePlayers() {
+    for (const [, entry] of this.remotePlayers) {
+      entry.rig.root.parent?.remove(entry.rig.root);
+      entry.rig.dispose();
+    }
+    this.remotePlayers.clear();
+  }
+
   triggerBlock() {
     if (this.mode !== 'playing' || this.paused || this.isDead || this.blockCooldown > 0) return;
     soundEngine.unlock();
@@ -2636,6 +2692,44 @@ export class GameEngine {
       this.playerRig.rightArm.rotation.z = THREE.MathUtils.damp(this.playerRig.rightArm.rotation.z, 0, 10, dt);
     }
 
+    // Smoothly interpolate & animate connected remote multiplayer players
+    if (this.remotePlayers.size > 0) {
+      for (const [, rp] of this.remotePlayers) {
+        const sameScene = rp.data.sceneId === this.sceneId;
+        rp.rig.root.visible = sameScene;
+        if (!sameScene) continue;
+        const dx = rp.data.x - rp.x;
+        const dz = rp.data.z - rp.z;
+        const movingRemote = Math.hypot(dx, dz) > 0.08;
+        rp.x = THREE.MathUtils.damp(rp.x, rp.data.x, 9, dt);
+        rp.y = THREE.MathUtils.damp(rp.y, rp.data.y, 12, dt);
+        rp.z = THREE.MathUtils.damp(rp.z, rp.data.z, 9, dt);
+        let dyaw = rp.data.yaw - rp.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        rp.yaw += dyaw * Math.min(1, dt * 10);
+        rp.rig.root.position.set(rp.x, rp.y, rp.z);
+        rp.rig.root.rotation.y = rp.yaw;
+        if (movingRemote) {
+          rp.walkPhase += dt * 9.5;
+          const sw = Math.sin(rp.walkPhase) * 0.58;
+          rp.rig.leftLeg.rotation.x = sw;
+          rp.rig.rightLeg.rotation.x = -sw;
+          rp.rig.leftArm.rotation.x = -sw * 0.45;
+          rp.rig.rightArm.rotation.x = sw * 0.45;
+          rp.rig.body.position.y = Math.abs(Math.sin(rp.walkPhase)) * 0.07;
+          rp.rig.capeMesh.rotation.x = -0.32 - Math.sin(rp.walkPhase) * 0.07;
+        } else {
+          rp.rig.leftLeg.rotation.x = THREE.MathUtils.damp(rp.rig.leftLeg.rotation.x, 0, 10, dt);
+          rp.rig.rightLeg.rotation.x = THREE.MathUtils.damp(rp.rig.rightLeg.rotation.x, 0, 10, dt);
+          rp.rig.leftArm.rotation.x = THREE.MathUtils.damp(rp.rig.leftArm.rotation.x, 0, 10, dt);
+          rp.rig.rightArm.rotation.x = THREE.MathUtils.damp(rp.rig.rightArm.rotation.x, -0.1, 10, dt);
+          rp.rig.body.position.y = Math.sin(this.elapsed * 2.1 + rp.x) * 0.02;
+          rp.rig.capeMesh.rotation.x = -0.14;
+        }
+      }
+    }
+
     // Overworld biome atmosphere smooth transition & zone discovery
     if (this.sceneId === 'overworld') {
       const biome = getBiomeAt(this.px, this.pz);
@@ -3065,6 +3159,31 @@ export class GameEngine {
       });
     });
 
+    this.remotePlayers.forEach((rp) => {
+      if (rp.data.sceneId !== this.sceneId) return;
+      const d = Math.hypot(rp.x - this.px, rp.z - this.pz);
+      if (d > 48) return;
+      _proj.set(rp.x, rp.y + 2.45, rp.z).project(this.camera);
+      if (_proj.z > 1) return;
+      projected.push({
+        id: `rp_${rp.data.playerId}`,
+        name: rp.data.name,
+        subtitle: `Lv ${rp.data.level} ${CLASSES[rp.data.classId]?.name ?? rp.data.classId}`,
+        x: (_proj.x * 0.5 + 0.5) * vw,
+        y: (-_proj.y * 0.5 + 0.5) * vh,
+        hp: rp.data.hp,
+        maxHp: rp.data.maxHp,
+        level: rp.data.level,
+        isEnemy: false,
+        isNpc: false,
+        isRemotePlayer: true,
+        isBoss: false,
+        isElite: false,
+        isTarget: false,
+        distance: d,
+      });
+    });
+
     const tgt = this.targetedEnemyId ? this.enemies.find((e) => e.id === this.targetedEnemyId && e.alive) : null;
     const isDungeon = this.sceneId !== 'overworld';
     const room = isDungeon ? getDungeonRoomAt(this.pz) : 0;
@@ -3279,6 +3398,7 @@ export class GameEngine {
     el.removeEventListener('wheel', this.handleWheel);
     el.removeEventListener('contextmenu', this.handleContextMenu);
     el.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.clearRemotePlayers();
     this.playerRig?.dispose();
     this.creatorRig?.dispose();
     this.textures.dispose();

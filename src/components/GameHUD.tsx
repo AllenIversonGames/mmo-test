@@ -43,6 +43,9 @@ interface GameHUDProps {
   mapMarkers: MapMarker[];
   questMarkers: Record<string, '!' | '?' | 'active' | null>;
   questAreas: QuestMapArea[];
+  onlinePlayers: number;
+  maxPlayers: number;
+  mpConnected: boolean;
   onAttack: () => void;
   onAbility: (idx: number) => void;
   onBlock: () => void;
@@ -96,6 +99,9 @@ export function GameHUD({
   mapMarkers,
   questMarkers,
   questAreas,
+  onlinePlayers,
+  maxPlayers,
+  mpConnected,
   onAttack,
   onAbility,
   onBlock,
@@ -182,19 +188,26 @@ export function GameHUD({
           )}
           <div
             className={`text-[11px] font-semibold leading-tight drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] ${
-              ent.isNpc
-                ? 'text-[#6ec5ff]'
-                : ent.isBoss
-                  ? 'text-[#ff9c59]'
-                  : ent.isElite
-                    ? 'text-[#f0c766]'
-                    : ent.isTarget
-                      ? 'text-[#ff6a57]'
-                      : 'text-[#f5ede0]'
+              ent.isRemotePlayer
+                ? 'text-[#6cf5b8]'
+                : ent.isNpc
+                  ? 'text-[#6ec5ff]'
+                  : ent.isBoss
+                    ? 'text-[#ff9c59]'
+                    : ent.isElite
+                      ? 'text-[#f0c766]'
+                      : ent.isTarget
+                        ? 'text-[#ff6a57]'
+                        : 'text-[#f5ede0]'
             }`}
           >
             {ent.isEnemy ? `${ent.name} · ${ent.level}` : ent.name}
           </div>
+          {ent.isRemotePlayer && ent.subtitle && (
+            <div className="text-[9px] font-medium text-[#b8f7dc] drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+              {ent.subtitle}
+            </div>
+          )}
           {ent.isEnemy && (ent.hp < ent.maxHp || ent.isTarget || ent.isBoss) && (
             <div className="mt-0.5 h-1.5 w-16 overflow-hidden rounded-sm border border-black/80 bg-[#140f0c]">
               <div
@@ -228,8 +241,17 @@ export function GameHUD({
         </div>
       ))}
 
-      {/* Top-Left: Quest Tracker, World Event Card & Toasts */}
+      {/* Top-Left: Live Realm Badge, Quest Tracker, World Event Card & Toasts */}
       <div className="absolute left-3 top-3 flex max-w-[264px] flex-col gap-2">
+        {mpConnected && (
+          <button
+            onClick={() => onOpenPanel('social')}
+            className="pointer-events-auto self-start flex items-center gap-1.5 rounded-md border border-[#4dd49b]/55 bg-[#102119]/92 px-2.5 py-1 text-[10px] font-semibold text-[#89f5c6] hover:border-[#89f5c6] transition-colors shadow tabular-nums"
+          >
+            <span className="h-2 w-2 rounded-full bg-[#4ef0a6]" />
+            Realm Live · {onlinePlayers}/{maxPlayers}
+          </button>
+        )}
         {hud.activeEvent && hud.sceneId === 'overworld' && (
           <div className="pointer-events-auto rounded-lg border border-[#ff8b54]/80 bg-[#26120b]/94 px-3 py-2 shadow-lg">
             <div className="flex items-center justify-between gap-2">

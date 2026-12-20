@@ -46,7 +46,12 @@ import {
   guildXpForLevel,
 } from '../game/economy';
 import { drawWorldOrMinimap, type MapMarker } from '../game/minimap';
-import { networkAdapter, type SocialChatMessage } from '../game/network';
+import {
+  type PartyInvite,
+  type PartyMember,
+  type RemotePlayerSnapshot,
+  type SocialChatMessage,
+} from '../game/network';
 import type {
   CharacterAppearance,
   CharacterSaveData,
@@ -80,6 +85,22 @@ interface GameModalsProps {
   questAreas: QuestMapArea[];
   activeEvent: WorldEventSnapshot | null;
   economy: EconomyState;
+  mpConnected: boolean;
+  mpStatusLabel: string;
+  onlinePlayers: number;
+  maxPlayers: number;
+  remotePlayers: RemotePlayerSnapshot[];
+  partyMembers: PartyMember[];
+  pendingInvite: PartyInvite | null;
+  liveChat: SocialChatMessage[];
+  serverUrl: string;
+  onConnectServer: (url: string) => void;
+  onDisconnectServer: () => void;
+  onSendChat: (channel: 'world' | 'party', text: string) => void;
+  onInviteParty: (playerId: string) => void;
+  onAcceptPartyInvite: (fromId: string) => void;
+  onDeclinePartyInvite: () => void;
+  onLeaveParty: () => void;
   onClose: () => void;
   onEquipItem: (item: InventoryItem) => void;
   onUseItem: (itemId: string) => void;
@@ -151,21 +172,18 @@ export function GameModals(props: GameModalsProps) {
   const [marketPrice, setMarketPrice] = useState('50');
   const [marketError, setMarketError] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState('');
-  const [chatLog, setChatLog] = useState<SocialChatMessage[]>([
-    {
-      id: 'sys_1',
-      channel: 'system',
-      sender: 'Realm',
-      text: 'Offline local session active. Multiplayer party, friends, and live trading activate when a server is connected.',
-      timestamp: Date.now(),
-    },
-  ]);
+  const [chatChannel, setChatChannel] = useState<'world' | 'party'>('world');
+  const [serverInput, setServerInput] = useState(props.serverUrl);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setNpcTab('talk');
   }, [npcId]);
+
+  useEffect(() => {
+    setServerInput(props.serverUrl);
+  }, [props.serverUrl]);
 
   useEffect(() => {
     if (panel === 'map' && mapCanvasRef.current) {
@@ -1307,20 +1325,10 @@ export function GameModals(props: GameModalsProps) {
       }
     };
 
-    const sendLocalChat = () => {
+    const sendRealmChat = () => {
       const txt = chatInput.trim();
       if (!txt) return;
-      networkAdapter.sendChat('world', txt);
-      setChatLog((prev) => [
-        ...prev.slice(-30),
-        {
-          id: `msg_${Date.now()}`,
-          channel: 'world',
-          sender: `${character.name} (Local)`,
-          text: txt,
-          timestamp: Date.now(),
-        },
-      ]);
+      props.onSendChat(chatChannel, txt);
       setChatInput('');
     };
 
@@ -1721,37 +1729,185 @@ export function GameModals(props: GameModalsProps) {
 
         {socialTab === 'party' && (
           <div className="space-y-4">
-            <div className="rounded-lg border border-[#c8a252]/40 bg-[#231b13] px-4 py-3 flex items-center gap-3">
-              <Users className="h-5 w-5 text-[#e6cb86] shrink-0" />
-              <div>
-                <div className="text-xs font-semibold text-[#ffe6a1]">{networkAdapter.statusLabel}</div>
-                <div className="text-[11px] text-[#b8aa8d]">
-                  Party invitations, friends, and inspect actions activate automatically when connected to a multiplayer server.
+            <div className="rounded-lg border border-[#c8a252]/40 bg-[#231b13] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className={`h-2.5 w-2.5 rounded-full ${props.mpConnected ? 'bg-[#4ef0a6]' : 'bg-[#d9a44b]'}`} />
+                  <div>
+                    <div className="text-xs font-semibold text-[#ffe6a1]">{props.mpStatusLabel}</div>
+                    <div className="text-[10px] text-[#b8aa8d]">
+                      Real WebSocket test realm · Supports up to {props.maxPlayers} concurrent players
+                    </div>
+                  </div>
                 </div>
+                <span className="text-xs font-bold text-[#6cf5b8] tabular-nums">
+                  {props.onlinePlayers}/{props.maxPlayers} Online
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={serverInput}
+                  onChange={(e) => setServerInput(e.target.value)}
+                  placeholder="wss://your-realm-server/ws"
+                  className="flex-1 min-w-[180px] rounded border border-[#c8a252]/35 bg-[#0f0b08] px-3 py-1.5 text-xs text-[#fff1cf] outline-none focus:border-[#f0c766]"
+                />
+                {props.mpConnected ? (
+                  <button
+                    onClick={props.onDisconnectServer}
+                    className="rounded border border-[#8f3f38] bg-[#2e1714] px-3 py-1.5 text-xs font-semibold text-[#ffada4] hover:bg-[#42201c]"
+                  >
+                    Disconnect
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => props.onConnectServer(serverInput)}
+                    className="rounded bg-[#c89636] px-3.5 py-1.5 text-xs font-bold text-[#17110a] hover:bg-[#e0b252]"
+                  >
+                    Connect Realm
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="rounded-lg border border-[#c8a252]/25 bg-[#1f1811] p-4 space-y-2">
-                <div className="font-display text-sm font-semibold text-[#f5d585]">Your Party (1/4)</div>
-                <div className="rounded border border-[#c8a252]/30 bg-[#17120d] px-3 py-2 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#fff1cf]">{character.name} (Leader)</span>
-                  <span className="text-[#b8aa8d]">Lv {character.level} {CLASSES[character.classId].name}</span>
+            {props.pendingInvite && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#65e8a3]/55 bg-[#12261c] px-4 py-2.5 text-xs">
+                <span className="text-[#c6f7dd]">
+                  <span className="font-bold text-white">{props.pendingInvite.fromName}</span> invited you to their party.
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => props.onAcceptPartyInvite(props.pendingInvite!.fromId)}
+                    className="rounded bg-[#3c9e69] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#4ab57b]"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    onClick={props.onDeclinePartyInvite}
+                    className="rounded border border-[#8f3f38] px-3 py-1 text-[11px] text-[#ffada4]"
+                  >
+                    Decline
+                  </button>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#c8a252]/25 bg-[#1f1811] p-4 space-y-2">
-                <div className="font-display text-sm font-semibold text-[#f5d585]">Friends</div>
-                <div className="text-xs text-[#9e9177]">No online friends in this local session.</div>
+            )}
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="rounded-lg border border-[#c8a252]/25 bg-[#1f1811] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-sm font-semibold text-[#f5d585]">
+                    Your Party ({props.partyMembers.length > 0 ? props.partyMembers.length : 1}/4)
+                  </span>
+                  {props.partyMembers.length > 1 && (
+                    <button
+                      onClick={props.onLeaveParty}
+                      className="text-[10px] text-[#ff9f94] hover:underline"
+                    >
+                      Leave Party
+                    </button>
+                  )}
+                </div>
+                {props.partyMembers.length > 0 ? (
+                  props.partyMembers.map((pm) => (
+                    <div key={pm.playerId} className="rounded border border-[#c8a252]/25 bg-[#17120d] px-3 py-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#fff1cf]">
+                          {pm.name} {pm.isLeader ? '★' : ''}
+                        </span>
+                        <span className="text-[10px] text-[#b8aa8d] tabular-nums">
+                          Lv {pm.level} {CLASSES[pm.classId]?.name ?? pm.classId}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-sm bg-black/60">
+                        <div className="h-full bg-[#4bd988]" style={{ width: `${pm.hpPct}%` }} />
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="rounded border border-[#c8a252]/30 bg-[#17120d] px-3 py-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#fff1cf]">{character.name} (Leader)</span>
+                    <span className="text-[#b8aa8d]">Lv {character.level} {CLASSES[character.classId].name}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-[#c8a252]/25 bg-[#1f1811] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-sm font-semibold text-[#f5d585]">
+                    Realm Players ({props.remotePlayers.length})
+                  </span>
+                  <Users className="h-4 w-4 text-[#e6cb86]" />
+                </div>
+                <div className="rpg-scroll max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                  {props.remotePlayers.length === 0 ? (
+                    <div className="text-xs text-[#9e9177] py-2">
+                      {props.mpConnected
+                        ? 'Waiting for other players to join this realm.'
+                        : 'Connect to a live realm server to see other players.'}
+                    </div>
+                  ) : (
+                    props.remotePlayers.map((rp) => {
+                      const isSelf = rp.playerId === character.id;
+                      return (
+                        <div
+                          key={rp.playerId}
+                          className="flex items-center justify-between gap-2 rounded border border-[#c8a252]/22 bg-[#17120d] px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate text-[#6cf5b8]">
+                              {rp.name} {isSelf ? '(You)' : ''}
+                            </div>
+                            <div className="text-[10px] text-[#a6987e] tabular-nums">
+                              Lv {rp.level} {CLASSES[rp.classId]?.name ?? rp.classId} · {rp.sceneId === 'overworld' ? 'Overworld' : DUNGEONS[rp.sceneId]?.name ?? rp.sceneId}
+                            </div>
+                          </div>
+                          {!isSelf && (
+                            <button
+                              onClick={() => props.onInviteParty(rp.playerId)}
+                              className="shrink-0 rounded border border-[#c8a252]/40 bg-[#2b2116] px-2 py-0.5 text-[10px] font-semibold text-[#ffe39c] hover:bg-[#3a2d1e]"
+                            >
+                              Invite
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             </div>
 
             <div className="rounded-lg border border-[#c8a252]/25 bg-[#1f1811] p-3.5 space-y-2">
-              <div className="text-xs font-semibold text-[#e6cb86]">Session Chat Log (Local)</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#e6cb86]">
+                  {props.mpConnected ? 'Live Realm Chat' : 'Session Chat Log (Local)'}
+                </div>
+                <div className="flex gap-1">
+                  {(['world', 'party'] as const).map((ch) => (
+                    <button
+                      key={ch}
+                      onClick={() => setChatChannel(ch)}
+                      className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                        chatChannel === ch ? 'bg-[#c89636] text-[#17110a]' : 'bg-[#17120d] text-[#a6987e]'
+                      }`}
+                    >
+                      {ch}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="rpg-scroll h-32 overflow-y-auto space-y-1 rounded border border-[#c8a252]/18 bg-[#120e0a] p-2.5 text-xs">
-                {chatLog.map((m) => (
+                {props.liveChat.map((m) => (
                   <div key={m.id}>
-                    <span className={m.channel === 'system' ? 'text-[#f5c75d] font-semibold' : 'text-[#7cc4ff] font-semibold'}>
-                      [{m.sender}]
+                    <span
+                      className={
+                        m.channel === 'system'
+                          ? 'text-[#f5c75d] font-semibold'
+                          : m.channel === 'party'
+                            ? 'text-[#7ee8a8] font-semibold'
+                            : 'text-[#7cc4ff] font-semibold'
+                      }
+                    >
+                      [{m.channel === 'party' ? 'Party ' : ''}{m.sender}]
                     </span>{' '}
                     <span className="text-[#e6dac0]">{m.text}</span>
                   </div>
@@ -1761,14 +1917,14 @@ export function GameModals(props: GameModalsProps) {
                 <input
                   type="text"
                   value={chatInput}
-                  maxLength={140}
+                  maxLength={160}
                   onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && sendLocalChat()}
-                  placeholder="Write a local note or chat message..."
+                  onKeyDown={(e) => e.key === 'Enter' && sendRealmChat()}
+                  placeholder={props.mpConnected ? `Send to ${chatChannel} chat...` : 'Write a local note...'}
                   className="flex-1 rounded-md border border-[#c8a252]/35 bg-[#0f0b08] px-3 py-1.5 text-xs text-[#fff1cf] outline-none focus:border-[#f0c766]"
                 />
                 <button
-                  onClick={sendLocalChat}
+                  onClick={sendRealmChat}
                   className="flex items-center gap-1 rounded-md bg-[#c89636] px-3.5 py-1.5 text-xs font-bold text-[#17110a] hover:bg-[#e0b252]"
                 >
                   <Send className="h-3.5 w-3.5" /> Send

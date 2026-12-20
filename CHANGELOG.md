@@ -2,13 +2,24 @@
 
 All notable changes to **Adventures of Questing — Valenreach** are documented here.
 
+## [0.1.2] - 2026-12-20
+
+### Phase 4 — Multiplayer Test Realm & GitHub Pages
+- Added real **Express + WebSocket** multiplayer server (`server.ts`) supporting **up to 50 concurrent players** (30+ player test ready) with 10 Hz batched sync, heartbeat cleanup, input validation, chat rate-limiting, and `/api/health` live count.
+- Added **real 3D remote player avatars** rendered with matching hero appearances, smooth movement interpolation, walking animations, scene visibility filtering, and overhead nameplates.
+- Added **Test Account Login** on the Main Menu (guest test profiles with no real passwords required) plus configurable **Realm Server URL** (`wss://.../ws`) for GitHub Pages and desktop launcher testers.
+- Upgraded **Party & Chat** tab with live server connect/disconnect, live player roster (`X/50 Online`), real party invites with accept/decline banner, live HP party frame, and World/Party chat channels.
+- Added clickable **`Realm Live · X/50`** HUD badge when connected.
+- Added **GitHub Pages** deployment workflow (`.github/workflows/deploy-pages.yml`) with automatic repository base-path detection.
+- Updated desktop launcher release pipeline to publish **`v0.1.2`**.
+
 ## [0.1.1] - 2026-12-20
 
 ### Launcher & Releases
 - Added compact **Adventures of Questing** desktop launcher builds for Windows (portable `.exe`), macOS (`.zip`), and Linux (`.AppImage`).
 - Fixed GitHub Actions workflow to work without `package-lock.json` (falling back to `npm install --legacy-peer-deps`) on Node 22.
 - Disabled unsigned code-signing auto-discovery on Windows and macOS and added required Linux AppImage package metadata.
-- Automated GitHub Release publishing (`v0.1.1`) attaching all three launcher binaries and changelog notes.
+- Automated GitHub Release publishing attaching all three launcher binaries and changelog notes.
 - Removed unused `.env` API key placeholders; no secrets are required to build or run.
 
 ### Gameplay & Systems

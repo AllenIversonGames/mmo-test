@@ -37,6 +37,17 @@ import {
 } from './game/economy';
 import { GameEngine } from './game/engine';
 import {
+  getDefaultServerUrl,
+  loadTestAccount,
+  networkAdapter,
+  saveTestAccount,
+  type PartyInvite,
+  type PartyMember,
+  type RemotePlayerSnapshot,
+  type SocialChatMessage,
+  type TestAccount,
+} from './game/network';
+import {
   createNewCharacter,
   deleteCharacter,
   exportSaveJson,
@@ -185,6 +196,25 @@ export default function App() {
   const [showIntroBanner, setShowIntroBanner] = useState(false);
   const [showMenuSettings, setShowMenuSettings] = useState(false);
   const [economy, setEconomy] = useState<EconomyState>(() => loadEconomy());
+  const defaultServerUrl = useMemo(() => getDefaultServerUrl(), []);
+  const [testAccount, setTestAccount] = useState<TestAccount | null>(() => loadTestAccount());
+  const [serverUrl, setServerUrl] = useState<string>(() => loadTestAccount()?.serverUrl ?? getDefaultServerUrl());
+  const [mpConnected, setMpConnected] = useState(false);
+  const [mpStatusLabel, setMpStatusLabel] = useState('Offline Local Mode');
+  const [onlinePlayers, setOnlinePlayers] = useState(0);
+  const [maxPlayers, setMaxPlayers] = useState(50);
+  const [remotePlayers, setRemotePlayers] = useState<RemotePlayerSnapshot[]>([]);
+  const [partyMembers, setPartyMembers] = useState<PartyMember[]>([]);
+  const [pendingInvite, setPendingInvite] = useState<PartyInvite | null>(null);
+  const [liveChat, setLiveChat] = useState<SocialChatMessage[]>([
+    {
+      id: 'sys_init',
+      channel: 'system',
+      sender: 'Realm',
+      text: 'Welcome to Adventures of Questing v0.1.2. Connect to a live server for up to 50-player multiplayer.',
+      timestamp: Date.now(),
+    },
+  ]);
 
   // Character Creator draft state
   const [draftName, setDraftName] = useState('Kaelen');
@@ -222,6 +252,65 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const buildLocalSnapshot = useCallback(
+    (char: CharacterSaveData, snap: HudSnapshot = hud): RemotePlayerSnapshot => ({
+      playerId: char.id,
+      account: testAccount?.accountName ?? 'Guest',
+      name: char.name,
+      classId: char.classId,
+      level: char.level,
+      title: char.activeTitleId ? TITLES.find((t) => t.id === char.activeTitleId)?.label : undefined,
+      appearance: char.appearance,
+      sceneId: snap.sceneId,
+      x: snap.playerX,
+      y: 0,
+      z: snap.playerZ,
+      yaw: snap.playerYaw,
+      hp: snap.hp,
+      maxHp: snap.maxHp,
+    }),
+    [hud, testAccount]
+  );
+
+  // Wire WebSocket multiplayer adapter callbacks once
+  useEffect(() => {
+    networkAdapter.setCallbacks({
+      onStatusChange: (conn, label, online, max) => {
+        setMpConnected(conn);
+        setMpStatusLabel(label);
+        setOnlinePlayers(online);
+        setMaxPlayers(max);
+      },
+      onPlayersSync: (list) => {
+        setRemotePlayers(list);
+        const myId = activeCharRef.current?.id ?? '';
+        engineRef.current?.syncRemotePlayers(list, myId);
+      },
+      onChat: (msg) => {
+        setLiveChat((prev) => [...prev.slice(-49), msg]);
+      },
+      onPartyUpdate: (_pid, members) => {
+        setPartyMembers(members);
+      },
+      onPartyInvite: (inv) => {
+        setPendingInvite(inv);
+        pushToast(`${inv.fromName} invited you to a party!`, 'info');
+      },
+      onError: (message) => {
+        pushToast(message, 'warn');
+      },
+    });
+    return () => {
+      networkAdapter.disconnect();
+    };
+  }, [pushToast]);
+
+  // Broadcast throttled local position & state to connected realm server (10 Hz)
+  useEffect(() => {
+    if (screen !== 'playing' || !activeChar || !mpConnected) return;
+    networkAdapter.sendPosition(buildLocalSnapshot(activeChar, hud));
+  }, [screen, activeChar, mpConnected, hud.playerX, hud.playerZ, hud.playerYaw, hud.hp, hud.sceneId, buildLocalSnapshot, hud]);
 
   const applyCharUpdate = useCallback(
     (updater: (prev: CharacterSaveData) => CharacterSaveData, persist = false) => {
@@ -1136,7 +1225,37 @@ export default function App() {
         <MainMenu
           characters={characters}
           showSelect={showSelect}
-          onContinue={startPlayingCharacter}
+          testAccount={testAccount}
+          mpConnected={mpConnected}
+          mpStatusLabel={mpStatusLabel}
+          onlinePlayers={onlinePlayers}
+          maxPlayers={maxPlayers}
+          defaultServerUrl={defaultServerUrl}
+          onSignInTestAccount={(accountName, url) => {
+            const acc: TestAccount = { accountName, serverUrl: url, signedInAt: Date.now() };
+            setTestAccount(acc);
+            saveTestAccount(acc);
+            setServerUrl(url);
+            if (url) {
+              void networkAdapter.connect(url, activeChar ? buildLocalSnapshot(activeChar) : undefined);
+            } else {
+              networkAdapter.disconnect();
+            }
+            pushToast(`Signed in as ${accountName} (Test Account)`, 'info');
+          }}
+          onSignOutTestAccount={() => {
+            setTestAccount(null);
+            saveTestAccount(null);
+            networkAdapter.disconnect();
+            engineRef.current?.clearRemotePlayers();
+            pushToast('Signed out of test account', 'info');
+          }}
+          onContinue={(ch) => {
+            startPlayingCharacter(ch);
+            if (serverUrl) {
+              void networkAdapter.connect(serverUrl, buildLocalSnapshot(ch));
+            }
+          }}
           onNewCharacter={() => {
             soundEngine.unlock();
             soundEngine.sfxUi();
@@ -1164,6 +1283,28 @@ export default function App() {
           questAreas={[]}
           activeEvent={null}
           economy={economy}
+          mpConnected={mpConnected}
+          mpStatusLabel={mpStatusLabel}
+          onlinePlayers={onlinePlayers}
+          maxPlayers={maxPlayers}
+          remotePlayers={remotePlayers}
+          partyMembers={partyMembers}
+          pendingInvite={pendingInvite}
+          liveChat={liveChat}
+          serverUrl={serverUrl}
+          onConnectServer={(url) => {
+            setServerUrl(url);
+            void networkAdapter.connect(url, activeChar ? buildLocalSnapshot(activeChar) : undefined);
+          }}
+          onDisconnectServer={() => {
+            networkAdapter.disconnect();
+            engineRef.current?.clearRemotePlayers();
+          }}
+          onSendChat={() => {}}
+          onInviteParty={() => {}}
+          onAcceptPartyInvite={() => {}}
+          onDeclinePartyInvite={() => setPendingInvite(null)}
+          onLeaveParty={() => {}}
           onClose={() => setShowMenuSettings(false)}
           onEquipItem={() => {}}
           onUseItem={() => {}}
@@ -1227,6 +1368,9 @@ export default function App() {
             mapMarkers={mapMarkers}
             questMarkers={questMarkers}
             questAreas={questAreas}
+            onlinePlayers={onlinePlayers}
+            maxPlayers={maxPlayers}
+            mpConnected={mpConnected}
             onAttack={() => engineRef.current?.triggerBasicAttack()}
             onAbility={(idx) => engineRef.current?.triggerAbility(idx)}
             onBlock={() => engineRef.current?.triggerBlock()}
@@ -1280,6 +1424,54 @@ export default function App() {
             questAreas={questAreas}
             activeEvent={hud.activeEvent}
             economy={economy}
+            mpConnected={mpConnected}
+            mpStatusLabel={mpStatusLabel}
+            onlinePlayers={onlinePlayers}
+            maxPlayers={maxPlayers}
+            remotePlayers={remotePlayers}
+            partyMembers={partyMembers}
+            pendingInvite={pendingInvite}
+            liveChat={liveChat}
+            serverUrl={serverUrl}
+            onConnectServer={(url) => {
+              setServerUrl(url);
+              if (testAccount) {
+                const updated = { ...testAccount, serverUrl: url };
+                setTestAccount(updated);
+                saveTestAccount(updated);
+              }
+              void networkAdapter.connect(url, buildLocalSnapshot(activeChar, hud));
+            }}
+            onDisconnectServer={() => {
+              networkAdapter.disconnect();
+              engineRef.current?.clearRemotePlayers();
+            }}
+            onSendChat={(channel, text) => {
+              if (mpConnected) {
+                networkAdapter.sendChat(channel, text);
+              } else {
+                setLiveChat((prev) => [
+                  ...prev.slice(-49),
+                  {
+                    id: `msg_${Date.now()}`,
+                    channel,
+                    sender: `${activeChar.name} (Local)`,
+                    text,
+                    timestamp: Date.now(),
+                  },
+                ]);
+              }
+            }}
+            onInviteParty={(pid) => {
+              networkAdapter.inviteToParty(pid);
+              pushToast('Party invite sent', 'info');
+            }}
+            onAcceptPartyInvite={(fromId) => {
+              networkAdapter.acceptPartyInvite(fromId);
+              setPendingInvite(null);
+            }}
+            onDeclinePartyInvite={() => setPendingInvite(null)}
+            onLeaveParty={() => networkAdapter.leaveParty()}
             onClose={() => setPanel('none')}
             onEquipItem={handleEquipItem}
             onUseItem={handleUseItem}

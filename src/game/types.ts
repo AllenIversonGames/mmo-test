@@ -424,6 +424,7 @@ export interface ProjectedEntity {
   level: number;
   isEnemy: boolean;
   isNpc: boolean;
+  isRemotePlayer?: boolean;
   isBoss: boolean;
   isElite: boolean;
   isTarget: boolean;

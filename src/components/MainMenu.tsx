@@ -1,10 +1,20 @@
-import { Play, Plus, Settings, Shield, Trash2, Users } from 'lucide-react';
+import { useState } from 'react';
+import { LogOut, Play, Plus, Server, Settings, Shield, Trash2, UserCheck, Users } from 'lucide-react';
 import { CLASSES, DUNGEONS, TITLES } from '../game/data';
+import type { TestAccount } from '../game/network';
 import type { CharacterSaveData } from '../game/types';
 
 interface MainMenuProps {
   characters: CharacterSaveData[];
   showSelect: boolean;
+  testAccount: TestAccount | null;
+  mpConnected: boolean;
+  mpStatusLabel: string;
+  onlinePlayers: number;
+  maxPlayers: number;
+  defaultServerUrl: string;
+  onSignInTestAccount: (accountName: string, serverUrl: string) => void;
+  onSignOutTestAccount: () => void;
   onContinue: (char: CharacterSaveData) => void;
   onNewCharacter: () => void;
   onToggleSelect: (show: boolean) => void;
@@ -15,6 +25,14 @@ interface MainMenuProps {
 export function MainMenu({
   characters,
   showSelect,
+  testAccount,
+  mpConnected,
+  mpStatusLabel,
+  onlinePlayers,
+  maxPlayers,
+  defaultServerUrl,
+  onSignInTestAccount,
+  onSignOutTestAccount,
   onContinue,
   onNewCharacter,
   onToggleSelect,
@@ -22,26 +40,136 @@ export function MainMenu({
   onOpenSettings,
 }: MainMenuProps) {
   const latest = characters[0];
+  const [nameInput, setNameInput] = useState(testAccount?.accountName ?? 'Adventurer');
+  const [serverInput, setServerInput] = useState(testAccount?.serverUrl ?? defaultServerUrl);
+  const [showLoginCard, setShowLoginCard] = useState(false);
+
+  const submitTestLogin = () => {
+    const cleanName = nameInput.trim().slice(0, 24) || 'Adventurer';
+    onSignInTestAccount(cleanName, serverInput.trim());
+    setShowLoginCard(false);
+  };
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10">
       <div className="absolute inset-0 bg-gradient-to-b from-[#120d08]/72 via-transparent to-[#120d08]/82 pointer-events-none" />
 
+      {/* Top Account & Realm Status Bar */}
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-[#c8a252]/40 bg-[#17110c]/90 px-3 py-1.5 text-[11px] shadow">
+          <span className={`h-2 w-2 rounded-full ${mpConnected ? 'bg-[#4ef0a6]' : 'bg-[#d9a44b]'}`} />
+          <span className="font-semibold text-[#f5e6c4]">
+            {mpConnected ? `Realm Live · ${onlinePlayers}/${maxPlayers}` : mpStatusLabel}
+          </span>
+          <span className="text-[#8f8068]">· v0.1.2</span>
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-2">
+          {testAccount ? (
+            <div className="flex items-center gap-2 rounded-lg border border-[#c8a252]/45 bg-[#17110c]/90 px-3 py-1.5 text-[11px] shadow">
+              <UserCheck className="h-3.5 w-3.5 text-[#6cf5b8]" />
+              <span className="font-semibold text-[#fff1cf]">{testAccount.accountName}</span>
+              <span className="text-[#a6987e]">(Test)</span>
+              <button
+                onClick={() => setShowLoginCard((v) => !v)}
+                className="ml-1 rounded border border-[#c8a252]/35 px-2 py-0.5 text-[10px] text-[#f0d58c] hover:bg-[#2a2016]"
+              >
+                Switch
+              </button>
+              <button
+                onClick={onSignOutTestAccount}
+                title="Sign out test account"
+                className="text-[#cbbca0] hover:text-[#ff9c94]"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setShowLoginCard(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-[#d6ab56]/60 bg-[#241b12]/92 px-3 py-1.5 text-[11px] font-semibold text-[#ffe6a1] hover:bg-[#322518] shadow"
+            >
+              <Server className="h-3.5 w-3.5" />
+              Test Login / Realm
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Top Brand Title */}
-      <div className="relative z-10 flex flex-col items-center pt-4 md:pt-8 text-center">
+      <div className="relative z-10 flex flex-col items-center pt-1 md:pt-3 text-center">
         <div className="text-xs tracking-[0.26em] uppercase text-[#ffd87a] font-semibold mb-1.5 drop-shadow">
           Adventures of Questing
         </div>
         <h1 className="font-display text-5xl md:text-7xl font-bold tracking-wider text-[#fff5dc] drop-shadow-[0_4px_18px_rgba(0,0,0,0.88)]">
           Valenreach
         </h1>
-        <p className="mt-2.5 max-w-md text-sm text-[#e8dec6] drop-shadow-[0_2px_6px_rgba(0,0,0,0.88)]">
-          Oakhaven awaits. Choose your hero, join live realm events, and claim relics across three dungeons.
+        <p className="mt-2 max-w-md text-sm text-[#e8dec6] drop-shadow-[0_2px_6px_rgba(0,0,0,0.88)]">
+          Oakhaven awaits. Choose your hero, join live realm tests up to 50 players, and conquer three dungeons.
         </p>
       </div>
 
+      {/* Test Account Login Modal (Guest / No Real Password) */}
+      {showLoginCard && (
+        <div className="pointer-events-auto relative z-30 mx-auto my-auto w-full max-w-md rounded-xl border border-[#d6ab56]/75 bg-[#17110c]/96 p-5 shadow-2xl space-y-3">
+          <div className="flex items-center justify-between border-b border-[#c8a252]/25 pb-2.5">
+            <div>
+              <h2 className="font-display text-lg text-[#fff0ca]">Test Account Login</h2>
+              <div className="text-[10px] text-[#b8a786]">Guest test profile — no real password needed</div>
+            </div>
+            <button
+              onClick={() => setShowLoginCard(false)}
+              className="rounded px-2.5 py-1 text-xs text-[#d8ccb2] hover:bg-[#2a2118]"
+            >
+              Close
+            </button>
+          </div>
+          <label className="block text-xs text-[#e6dac0]">
+            Display / Account Name
+            <input
+              value={nameInput}
+              maxLength={24}
+              onChange={(e) => setNameInput(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && submitTestLogin()}
+              placeholder="e.g. KaelenTest"
+              className="mt-1 w-full rounded-md border border-[#c8a252]/40 bg-[#0f0b08] px-3 py-2 text-xs text-[#fff1cf] outline-none focus:border-[#ffd973]"
+            />
+          </label>
+          <label className="block text-xs text-[#e6dac0]">
+            Multiplayer Realm Server URL (optional)
+            <input
+              value={serverInput}
+              onChange={(e) => setServerInput(e.target.value)}
+              placeholder="wss://your-server.example/ws (leave blank for offline)"
+              className="mt-1 w-full rounded-md border border-[#c8a252]/40 bg-[#0f0b08] px-3 py-2 text-xs text-[#fff1cf] outline-none focus:border-[#ffd973]"
+            />
+            <span className="mt-1 block text-[10px] text-[#9e8f75]">
+              GitHub Pages hosts the static client; enter a live `server.ts` WebSocket URL to play with 30–50 players.
+            </span>
+          </label>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              onClick={() => {
+                setServerInput('');
+                onSignInTestAccount(nameInput.trim().slice(0, 24) || 'Adventurer', '');
+                setShowLoginCard(false);
+              }}
+              className="rounded-md border border-[#c8a252]/40 px-3.5 py-2 text-xs text-[#e6d5a8] hover:bg-[#2a2016]"
+            >
+              Play Offline
+            </button>
+            <button
+              onClick={submitTestLogin}
+              className="rounded-md bg-[#c89636] px-4 py-2 text-xs font-bold text-[#17110a] hover:bg-[#e0b252]"
+            >
+              Sign In &amp; Connect
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Rich Character Selection Panel */}
-      {showSelect && (
+      {showSelect && !showLoginCard && (
         <div className="pointer-events-auto relative z-10 mx-auto my-auto w-full max-w-2xl rounded-xl border border-[#d6ab56]/70 bg-[#17110c]/96 p-5 shadow-2xl">
           <div className="flex items-center justify-between border-b border-[#c8a252]/25 pb-3 mb-4">
             <div>
@@ -181,4 +309,3 @@ export function MainMenu({
     </div>
   );
 }
-
