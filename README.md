@@ -1,11 +1,26 @@
-<div align="center">
+# Adventures of Questing — Valenreach
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A 3D fantasy action RPG built with React, TypeScript, Tailwind CSS, and Three.js. No API keys or `.env` secrets are required to run or build the game.
 
-  <h1>Built with AI Studio</h2>
+## Local Development
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm install
+npm run dev
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Build Web Bundle
 
-</div>
+```bash
+npm run build
+```
+
+## Desktop Launcher (GitHub Actions)
+
+Pushing to `main` (or triggering the workflow manually under **Actions → Build Adventures of Questing Launcher**) automatically builds portable desktop launchers displaying **Adventures of Questing** for:
+
+- **Windows** (`portable` `.exe`)
+- **macOS** (`.zip`)
+- **Linux** (`.AppImage`)
+
+Download the built launcher from the workflow run's **Artifacts** section.

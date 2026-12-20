@@ -1,0 +1,88 @@
+name: Build Adventures of Questing Launcher
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-launcher:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: Adventures-of-Questing-Windows
+            target: portable
+          - os: macos-latest
+            artifact: Adventures-of-Questing-macOS
+            target: zip
+          - os: ubuntu-latest
+            artifact: Adventures-of-Questing-Linux
+            target: AppImage
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web bundle with relative launcher paths
+        env:
+          LAUNCHER_BUILD: '1'
+        run: npm run build
+
+      - name: Stage portable desktop launcher
+        shell: bash
+        run: |
+          mkdir -p build-launcher/dist build-launcher/launcher
+          cp -r dist/* build-launcher/dist/
+          cp launcher/* build-launcher/launcher/
+          node -e "
+            const fs = require('fs');
+            const pkg = {
+              name: 'adventures-of-questing',
+              productName: 'Adventures of Questing',
+              version: '1.0.0',
+              description: 'Adventures of Questing — Valenreach 3D Fantasy Action RPG',
+              main: 'launcher/main.cjs',
+              build: {
+                appId: 'com.valenreach.adventuresofquesting',
+                productName: 'Adventures of Questing',
+                files: ['dist/**/*', 'launcher/**/*', 'package.json'],
+                directories: { output: 'release' },
+                win: { target: 'portable' },
+                mac: { target: 'zip', category: 'public.app-category.role-playing-games' },
+                linux: { target: 'AppImage', category: 'Game' }
+              }
+            };
+            fs.writeFileSync('build-launcher/package.json', JSON.stringify(pkg, null, 2));
+          "
+
+      - name: Package desktop launcher
+        working-directory: build-launcher
+        run: |
+          npm install --no-save electron electron-builder
+          npx electron-builder --${{ matrix.os == 'windows-latest' && 'win' || (matrix.os == 'macos-latest' && 'mac' || 'linux') }} ${{ matrix.target }}
+
+      - name: Upload launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            build-launcher/release/*.exe
+            build-launcher/release/*.zip
+            build-launcher/release/*.AppImage
+          if-no-files-found: error

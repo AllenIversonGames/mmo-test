@@ -1,0 +1,6 @@
+{
+  "name": "Valenreach",
+  "description": "A stylized 3D fantasy action MMORPG with character creation, quests, classes, loot, dungeons, and boss encounters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
