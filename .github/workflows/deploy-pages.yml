@@ -44,6 +44,7 @@ jobs:
         shell: bash
         env:
           VITE_BASE_PATH: '${{ steps.pages.outputs.base_path }}/'
+          VITE_REALM_WS_URL: '${{ vars.VITE_REALM_WS_URL }}'
         run: |
           echo "Building with base path: ${VITE_BASE_PATH}"
           npm run build

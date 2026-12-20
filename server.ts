@@ -1,12 +1,13 @@
 import express from 'express';
 import http from 'http';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS = 50;
-const BROADCAST_INTERVAL_MS = 100; // 10 Hz batched sync for 30-50 players
+const BROADCAST_INTERVAL_MS = 100; // 10 Hz batched sync for 30–50 players
 const VALID_SCENES = new Set(['overworld', 'hollow_crypt', 'embercore', 'sunken_tomb']);
 const VALID_CLASSES = new Set([
   'warrior',
@@ -20,6 +21,8 @@ const VALID_CLASSES = new Set([
   'sunblade',
   'spellblade',
 ]);
+
+const EPHEMERAL_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(24).toString('hex');
 
 interface PlayerAppearance {
   gender: 'male' | 'female';
@@ -51,10 +54,28 @@ interface ServerPlayer {
   hp: number;
   maxHp: number;
   partyId: string | null;
+  lastSeq: number;
   lastChatAt: number;
   lastMoveAt: number;
+  lastHitAt: number;
   alive: boolean;
   ws: WebSocket;
+}
+
+interface SharedEnemy {
+  id: string;
+  sceneId: string;
+  homeX: number;
+  homeZ: number;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnTime: number;
+  respawnAt: number;
+  ownerId: string | null;
+  contributors: Map<string, number>;
 }
 
 interface PartyState {
@@ -112,6 +133,19 @@ function serializePlayer(p: ServerPlayer) {
     yaw: Number(p.yaw.toFixed(3)),
     hp: p.hp,
     maxHp: p.maxHp,
+    seq: p.lastSeq,
+  };
+}
+
+function serializeEnemy(e: SharedEnemy) {
+  return {
+    id: e.id,
+    x: Number(e.x.toFixed(2)),
+    z: Number(e.z.toFixed(2)),
+    hp: Math.round(e.hp),
+    maxHp: e.maxHp,
+    alive: e.alive,
+    ownerId: e.ownerId,
   };
 }
 
@@ -125,10 +159,26 @@ async function start() {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
 
+  // Cross-origin headers so GitHub Pages clients can call /api/login & /api/health
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   const players = new Map<string, ServerPlayer>();
+  const enemies = new Map<string, SharedEnemy>();
   const parties = new Map<string, PartyState>();
   let partySeq = 1;
+  let snapshotSeq = 1;
+  let enemySeq = 1;
   let dirtyPositions = false;
+  const dirtyScenes = new Set<string>();
 
   app.get('/api/health', (_req, res) => {
     const scenes: Record<string, number> = {};
@@ -137,11 +187,35 @@ async function start() {
     }
     res.json({
       ok: true,
+      runtime: 'node-ws',
       name: 'Adventures of Questing — Valenreach Test Realm',
       version: '0.1.2',
       onlinePlayers: players.size,
       maxPlayers: MAX_PLAYERS,
+      trackedEnemies: enemies.size,
       scenes,
+    });
+  });
+
+  app.post('/api/login', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const account = cleanStr(body.accountName, 24);
+    if (!account || account.length < 2) {
+      res.status(400).json({ ok: false, error: 'Enter an account name (2–24 characters).' });
+      return;
+    }
+    const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+    const payload = `${account}|${expiresAt}|${crypto.randomBytes(4).toString('hex')}`;
+    const sig = crypto.createHmac('sha256', EPHEMERAL_SECRET).update(payload).digest('base64url');
+    const token = `${Buffer.from(payload).toString('base64url')}.${sig}`;
+    const wsProto = req.protocol === 'https' ? 'wss:' : 'ws:';
+    res.json({
+      ok: true,
+      account,
+      sessionToken: token,
+      expiresAt,
+      wsUrl: `${wsProto}//${req.get('host')}/ws`,
+      maxPlayers: MAX_PLAYERS,
     });
   });
 
@@ -149,7 +223,6 @@ async function start() {
     res.status(404).json({ error: 'Not found' });
   });
 
-  // Serve built client in production or Vite middlewares in dev
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 
@@ -176,6 +249,22 @@ async function start() {
       if (id === excludeId) continue;
       if (p.ws.readyState === WebSocket.OPEN) p.ws.send(json);
     }
+  };
+
+  const broadcastScene = (sceneId: string, payload: unknown, excludeId?: string) => {
+    const json = JSON.stringify(payload);
+    for (const [id, p] of players) {
+      if (id === excludeId || p.sceneId !== sceneId) continue;
+      if (p.ws.readyState === WebSocket.OPEN) p.ws.send(json);
+    }
+  };
+
+  const sendSceneEnemies = (ws: WebSocket, sceneId: string) => {
+    const list: ReturnType<typeof serializeEnemy>[] = [];
+    for (const e of enemies.values()) {
+      if (e.sceneId === sceneId) list.push(serializeEnemy(e));
+    }
+    safeSend(ws, { type: 'enemy:snapshot', seq: enemySeq++, sceneId, enemies: list });
   };
 
   const broadcastPartyUpdate = (partyId: string) => {
@@ -239,6 +328,11 @@ async function start() {
       }
       const type = String(msg.type ?? '');
 
+      if (type === 'ping') {
+        safeSend(ws, { type: 'pong', ts: Date.now() });
+        return;
+      }
+
       if (type === 'join') {
         const requestedId = cleanStr(msg.playerId, 64);
         if (!requestedId) return;
@@ -248,11 +342,9 @@ async function start() {
           ws.close();
           return;
         }
-        // Replace stale socket if reconnecting with same playerId
         const existing = players.get(requestedId);
-        if (existing && existing.ws !== ws) {
-          existing.ws.terminate();
-        }
+        if (existing && existing.ws !== ws) existing.ws.terminate();
+
         const rawClass = cleanStr(msg.classId, 24, 'warrior');
         const rawScene = cleanStr(msg.sceneId, 24, 'overworld');
         const p: ServerPlayer = {
@@ -271,8 +363,10 @@ async function start() {
           hp: Math.floor(cleanNum(msg.hp, 1, 100000, 200)),
           maxHp: Math.floor(cleanNum(msg.maxHp, 1, 100000, 200)),
           partyId: existing?.partyId ?? null,
+          lastSeq: 0,
           lastChatAt: 0,
           lastMoveAt: 0,
+          lastHitAt: 0,
           alive: true,
           ws,
         };
@@ -281,17 +375,14 @@ async function start() {
 
         safeSend(ws, {
           type: 'welcome',
+          seq: snapshotSeq++,
           maxPlayers: MAX_PLAYERS,
           onlinePlayers: players.size,
           players: Array.from(players.values()).map(serializePlayer),
         });
+        sendSceneEnemies(ws, p.sceneId);
         broadcastAll(
-          {
-            type: 'player:joined',
-            player: serializePlayer(p),
-            onlinePlayers: players.size,
-            maxPlayers: MAX_PLAYERS,
-          },
+          { type: 'player:joined', player: serializePlayer(p), onlinePlayers: players.size, maxPlayers: MAX_PLAYERS },
           p.playerId
         );
         broadcastAll({
@@ -312,8 +403,14 @@ async function start() {
 
       if (type === 'move') {
         const now = Date.now();
-        if (now - p.lastMoveAt < 60) return;
+        if (now - p.lastMoveAt < 50) return;
+        const incomingSeq = Number(msg.seq);
+        if (Number.isFinite(incomingSeq) && incomingSeq > 0) {
+          if (incomingSeq < p.lastSeq) return;
+          p.lastSeq = incomingSeq;
+        }
         p.lastMoveAt = now;
+        const prevScene = p.sceneId;
         const rawScene = cleanStr(msg.sceneId, 24, p.sceneId);
         p.sceneId = VALID_SCENES.has(rawScene) ? rawScene : p.sceneId;
         p.x = cleanNum(msg.x, -140, 140, p.x);
@@ -326,6 +423,109 @@ async function start() {
         if (typeof msg.classId === 'string' && VALID_CLASSES.has(msg.classId)) p.classId = msg.classId;
         if (msg.appearance) p.appearance = sanitizeAppearance(msg.appearance);
         dirtyPositions = true;
+        if (p.sceneId !== prevScene) sendSceneEnemies(ws, p.sceneId);
+      } else if (type === 'enemy:seed') {
+        const sceneId = cleanStr(msg.sceneId, 24, p.sceneId);
+        if (!VALID_SCENES.has(sceneId)) return;
+        const list = Array.isArray(msg.enemies) ? msg.enemies : [];
+        for (const raw of list.slice(0, 120)) {
+          const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+          const id = cleanStr(item.id, 64);
+          if (!id || enemies.has(id)) continue;
+          const maxHp = Math.floor(cleanNum(item.maxHp, 10, 500000, 100));
+          const x = cleanNum(item.x, -140, 140, 0);
+          const z = cleanNum(item.z, -140, 140, 0);
+          enemies.set(id, {
+            id,
+            sceneId,
+            homeX: x,
+            homeZ: z,
+            x,
+            z,
+            hp: maxHp,
+            maxHp,
+            alive: true,
+            respawnTime: cleanNum(item.respawnTime, 3, 300, 18),
+            respawnAt: 0,
+            ownerId: null,
+            contributors: new Map(),
+          });
+        }
+        sendSceneEnemies(ws, sceneId);
+      } else if (type === 'enemy:hit') {
+        const now = Date.now();
+        if (now - p.lastHitAt < 45) return;
+        p.lastHitAt = now;
+        const enemyId = cleanStr(msg.enemyId, 64);
+        const sceneId = cleanStr(msg.sceneId, 24, p.sceneId);
+        if (!enemyId || !VALID_SCENES.has(sceneId)) return;
+        let e = enemies.get(enemyId);
+        if (!e) {
+          const maxHp = Math.floor(cleanNum(msg.maxHp, 10, 500000, 120));
+          const x = cleanNum(msg.x, -140, 140, p.x);
+          const z = cleanNum(msg.z, -140, 140, p.z);
+          e = {
+            id: enemyId,
+            sceneId,
+            homeX: x,
+            homeZ: z,
+            x,
+            z,
+            hp: maxHp,
+            maxHp,
+            alive: true,
+            respawnTime: cleanNum(msg.respawnTime, 3, 300, 18),
+            respawnAt: 0,
+            ownerId: p.playerId,
+            contributors: new Map(),
+          };
+          enemies.set(enemyId, e);
+        }
+        if (!e.alive) {
+          safeSend(ws, {
+            type: 'enemy:killed',
+            sceneId: e.sceneId,
+            enemyId: e.id,
+            killerId: '',
+            contributors: [],
+            respawnIn: Math.max(1, Math.ceil((e.respawnAt - now) / 1000)),
+          });
+          return;
+        }
+        const dmg = Math.floor(cleanNum(msg.damage, 1, 2500, 10));
+        e.hp = Math.max(0, e.hp - dmg);
+        if (!e.ownerId || !players.has(e.ownerId)) e.ownerId = p.playerId;
+        e.contributors.set(p.playerId, (e.contributors.get(p.playerId) ?? 0) + dmg);
+        if (Number.isFinite(Number(msg.x)) && Number.isFinite(Number(msg.z))) {
+          e.x = cleanNum(msg.x, -140, 140, e.x);
+          e.z = cleanNum(msg.z, -140, 140, e.z);
+        }
+        if (e.hp <= 0) {
+          e.alive = false;
+          e.respawnAt = now + e.respawnTime * 1000;
+          const contributors = Array.from(e.contributors.keys());
+          e.contributors.clear();
+          e.ownerId = null;
+          broadcastScene(e.sceneId, {
+            type: 'enemy:killed',
+            sceneId: e.sceneId,
+            enemyId: e.id,
+            killerId: p.playerId,
+            contributors,
+            respawnIn: Math.ceil(e.respawnTime),
+          });
+        } else {
+          dirtyScenes.add(e.sceneId);
+        }
+      } else if (type === 'enemy:pos') {
+        const enemyId = cleanStr(msg.enemyId, 64);
+        const e = enemies.get(enemyId);
+        if (!e || !e.alive) return;
+        if (!e.ownerId || !players.has(e.ownerId)) e.ownerId = p.playerId;
+        if (e.ownerId !== p.playerId) return;
+        e.x = cleanNum(msg.x, -140, 140, e.x);
+        e.z = cleanNum(msg.z, -140, 140, e.z);
+        dirtyScenes.add(e.sceneId);
       } else if (type === 'chat') {
         const now = Date.now();
         if (now - p.lastChatAt < 700) return;
@@ -356,11 +556,7 @@ async function start() {
         const targetId = cleanStr(msg.targetId, 64);
         const target = players.get(targetId);
         if (!target || target.playerId === p.playerId) return;
-        safeSend(target.ws, {
-          type: 'party:invite',
-          fromId: p.playerId,
-          fromName: p.name,
-        });
+        safeSend(target.ws, { type: 'party:invite', fromId: p.playerId, fromName: p.name });
       } else if (type === 'party:accept') {
         const fromId = cleanStr(msg.fromId, 64);
         const leader = players.get(fromId);
@@ -376,9 +572,7 @@ async function start() {
           return;
         }
         removeFromParty(p);
-        if (!party.memberIds.includes(p.playerId)) {
-          party.memberIds.push(p.playerId);
-        }
+        if (!party.memberIds.includes(p.playerId)) party.memberIds.push(p.playerId);
         p.partyId = party.id;
         broadcastPartyUpdate(party.id);
       } else if (type === 'party:leave') {
@@ -391,41 +585,63 @@ async function start() {
       const p = players.get(playerId);
       if (!p || p.ws !== ws) return;
       removeFromParty(p);
+      for (const e of enemies.values()) {
+        if (e.ownerId === playerId) e.ownerId = null;
+      }
       players.delete(playerId);
-      broadcastAll({
-        type: 'player:left',
-        playerId,
-        onlinePlayers: players.size,
-        maxPlayers: MAX_PLAYERS,
-      });
+      broadcastAll({ type: 'player:left', playerId, onlinePlayers: players.size, maxPlayers: MAX_PLAYERS });
     });
   });
 
-  // 10 Hz batched world position sync for smooth 30–50 player scaling
   const tickTimer = setInterval(() => {
-    if (!dirtyPositions || players.size === 0) return;
-    dirtyPositions = false;
-    broadcastAll({
-      type: 'snapshot',
-      onlinePlayers: players.size,
-      maxPlayers: MAX_PLAYERS,
-      players: Array.from(players.values()).map(serializePlayer),
-    });
+    const now = Date.now();
+    if (dirtyPositions && players.size > 0) {
+      dirtyPositions = false;
+      broadcastAll({
+        type: 'snapshot',
+        seq: snapshotSeq++,
+        ts: now,
+        onlinePlayers: players.size,
+        maxPlayers: MAX_PLAYERS,
+        players: Array.from(players.values()).map(serializePlayer),
+      });
+    }
+    for (const e of enemies.values()) {
+      if (!e.alive && now >= e.respawnAt) {
+        e.alive = true;
+        e.hp = e.maxHp;
+        e.x = e.homeX;
+        e.z = e.homeZ;
+        e.ownerId = null;
+        e.contributors.clear();
+        broadcastScene(e.sceneId, {
+          type: 'enemy:respawn',
+          sceneId: e.sceneId,
+          enemyId: e.id,
+          hp: e.hp,
+          maxHp: e.maxHp,
+          x: e.x,
+          z: e.z,
+        });
+      }
+    }
+    for (const sceneId of dirtyScenes) {
+      const list: ReturnType<typeof serializeEnemy>[] = [];
+      for (const e of enemies.values()) {
+        if (e.sceneId === sceneId) list.push(serializeEnemy(e));
+      }
+      broadcastScene(sceneId, { type: 'enemy:snapshot', seq: enemySeq++, sceneId, enemies: list });
+    }
+    dirtyScenes.clear();
   }, BROADCAST_INTERVAL_MS);
 
-  // Heartbeat cleanup every 15s
   const pingTimer = setInterval(() => {
     for (const [id, p] of players) {
       if (!p.alive) {
         removeFromParty(p);
         players.delete(id);
         p.ws.terminate();
-        broadcastAll({
-          type: 'player:left',
-          playerId: id,
-          onlinePlayers: players.size,
-          maxPlayers: MAX_PLAYERS,
-        });
+        broadcastAll({ type: 'player:left', playerId: id, onlinePlayers: players.size, maxPlayers: MAX_PLAYERS });
         continue;
       }
       p.alive = false;

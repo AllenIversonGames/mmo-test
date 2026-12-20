@@ -15,6 +15,42 @@ export interface RemotePlayerSnapshot {
   yaw: number;
   hp: number;
   maxHp: number;
+  seq?: number;
+}
+
+export interface EnemySeedItem {
+  id: string;
+  maxHp: number;
+  respawnTime: number;
+  x: number;
+  z: number;
+}
+
+export interface RemoteEnemySnapshot {
+  id: string;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  ownerId: string | null;
+}
+
+export interface EnemyKilledEvent {
+  sceneId: SceneId;
+  enemyId: string;
+  killerId: string;
+  contributors: string[];
+  respawnIn: number;
+}
+
+export interface EnemyRespawnEvent {
+  sceneId: SceneId;
+  enemyId: string;
+  hp: number;
+  maxHp: number;
+  x: number;
+  z: number;
 }
 
 export interface PartyMember {
@@ -49,18 +85,109 @@ export interface SocialChatMessage {
 export interface TestAccount {
   accountName: string;
   serverUrl: string;
+  sessionToken?: string;
+  expiresAt?: number;
   signedInAt: number;
+}
+
+export interface LoginResult {
+  ok: boolean;
+  account: string;
+  sessionToken?: string;
+  expiresAt?: number;
+  wsUrl?: string;
+  offlineFallback?: boolean;
+  error?: string;
 }
 
 const TEST_ACCOUNT_KEY = 'aoq_test_account_v1';
 
 export function getDefaultServerUrl(): string {
+  const configured = import.meta.env.VITE_REALM_WS_URL;
+  if (typeof configured === 'string' && configured.trim()) {
+    return configured.trim();
+  }
   if (typeof window === 'undefined') return '';
   const { protocol, host, hostname } = window.location;
   // GitHub Pages & file:// launcher have no local WebSocket backend by default
   if (protocol === 'file:' || hostname.endsWith('github.io')) return '';
   const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
   return `${wsProto}//${host}/ws`;
+}
+
+/**
+ * Derive the HTTP /api/login endpoint from a WebSocket (ws:// or wss://) or HTTP(S) base URL.
+ */
+export function deriveLoginUrl(serverUrl: string): string {
+  const trimmed = serverUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const normalized = trimmed.replace(/^ws(s?):\/\//i, 'http$1://');
+    const u = new URL(normalized);
+    u.pathname = '/api/login';
+    u.search = '';
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Call POST /api/login on the configured realm server (Cloudflare Worker or Node server).
+ * Gracefully falls back to local guest login when offline or when no server URL is configured.
+ */
+export async function loginTestAccount(serverUrl: string, accountName: string): Promise<LoginResult> {
+  const cleanName = accountName.trim().slice(0, 24) || 'Guest';
+  const trimmed = serverUrl.trim();
+  if (!trimmed) {
+    return { ok: true, account: cleanName, offlineFallback: true };
+  }
+  const loginUrl = deriveLoginUrl(trimmed);
+  if (!loginUrl) {
+    return { ok: true, account: cleanName, offlineFallback: true, error: 'Invalid server URL' };
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(loginUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: cleanName }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    if (!res.ok) {
+      return {
+        ok: true,
+        account: cleanName,
+        offlineFallback: true,
+        error: `Login endpoint returned ${res.status}`,
+      };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      account?: string;
+      sessionToken?: string;
+      expiresAt?: number;
+      wsUrl?: string;
+    };
+    return {
+      ok: data.ok !== false,
+      account: (data.account || cleanName).slice(0, 24),
+      sessionToken: typeof data.sessionToken === 'string' ? data.sessionToken : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      wsUrl: typeof data.wsUrl === 'string' && data.wsUrl ? data.wsUrl : trimmed,
+    };
+  } catch {
+    window.clearTimeout(timer);
+    return {
+      ok: true,
+      account: cleanName,
+      offlineFallback: true,
+      error: 'Realm login server unreachable (continuing in local mode)',
+    };
+  }
 }
 
 export function loadTestAccount(): TestAccount | null {
@@ -72,6 +199,8 @@ export function loadTestAccount(): TestAccount | null {
     return {
       accountName: parsed.accountName.trim().slice(0, 24),
       serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl.trim() : getDefaultServerUrl(),
+      sessionToken: typeof parsed.sessionToken === 'string' ? parsed.sessionToken : undefined,
+      expiresAt: typeof parsed.expiresAt === 'number' ? parsed.expiresAt : undefined,
       signedInAt: typeof parsed.signedInAt === 'number' ? parsed.signedInAt : Date.now(),
     };
   } catch {
@@ -94,6 +223,9 @@ export function saveTestAccount(account: TestAccount | null) {
 export interface MultiplayerCallbacks {
   onStatusChange?: (connected: boolean, label: string, onlineCount: number, maxPlayers: number) => void;
   onPlayersSync?: (players: RemotePlayerSnapshot[]) => void;
+  onEnemySnapshot?: (sceneId: SceneId, enemies: RemoteEnemySnapshot[]) => void;
+  onEnemyKilled?: (evt: EnemyKilledEvent) => void;
+  onEnemyRespawn?: (evt: EnemyRespawnEvent) => void;
   onChat?: (msg: SocialChatMessage) => void;
   onPartyUpdate?: (partyId: string | null, members: PartyMember[]) => void;
   onPartyInvite?: (invite: PartyInvite) => void;
@@ -106,10 +238,21 @@ export interface NetworkAdapter {
   readonly onlineCount: number;
   readonly maxPlayers: number;
   setCallbacks(cb: MultiplayerCallbacks): void;
-  connect(serverUrl: string, localPlayer?: RemotePlayerSnapshot): Promise<boolean>;
+  connect(serverUrl: string, localPlayer?: RemotePlayerSnapshot, sessionToken?: string): Promise<boolean>;
   disconnect(): void;
-  updateLocalIdentity(localPlayer: RemotePlayerSnapshot): void;
+  updateLocalIdentity(localPlayer: RemotePlayerSnapshot, sessionToken?: string): void;
   sendPosition(snapshot: RemotePlayerSnapshot): void;
+  seedEnemies(sceneId: SceneId, enemies: EnemySeedItem[]): void;
+  sendEnemyHit(
+    sceneId: SceneId,
+    enemyId: string,
+    damage: number,
+    maxHp: number,
+    respawnTime: number,
+    x: number,
+    z: number
+  ): void;
+  sendEnemyPos(enemyId: string, x: number, z: number): void;
   sendChat(channel: 'world' | 'party', text: string): void;
   inviteToParty(playerId: string): void;
   acceptPartyInvite(fromId: string): void;
@@ -124,10 +267,15 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
   private cb: MultiplayerCallbacks = {};
   private players = new Map<string, RemotePlayerSnapshot>();
   private localPlayer: RemotePlayerSnapshot | null = null;
+  private sessionToken: string | undefined = undefined;
   private lastUrl = '';
   private lastSentAt = 0;
+  private moveSeq = 0;
+  private lastSnapshotSeq = -1;
+  private lastEnemySeq = -1;
   private manualDisconnect = false;
   private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
   private reconnectAttempts = 0;
 
   connected = false;
@@ -149,8 +297,34 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
     this.cb.onPlayersSync?.(Array.from(this.players.values()));
   }
 
-  async connect(serverUrl: string, localPlayer?: RemotePlayerSnapshot): Promise<boolean> {
+  private clearPing() {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private startPing(socket: WebSocket) {
+    this.clearPing();
+    // 15s application-level ping keeps Cloudflare Workers WebSocketPair connections alive
+    this.pingTimer = window.setInterval(() => {
+      if (socket.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        } catch {
+          // ignore closed socket
+        }
+      }
+    }, 15000);
+  }
+
+  async connect(
+    serverUrl: string,
+    localPlayer?: RemotePlayerSnapshot,
+    sessionToken?: string
+  ): Promise<boolean> {
     if (localPlayer) this.localPlayer = localPlayer;
+    if (sessionToken !== undefined) this.sessionToken = sessionToken;
     const trimmed = serverUrl.trim();
     if (!trimmed) {
       this.disconnect();
@@ -160,6 +334,7 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
     this.manualDisconnect = false;
     this.lastUrl = trimmed;
     this.clearReconnect();
+    this.clearPing();
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.close();
@@ -197,8 +372,18 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
       socket.onopen = () => {
         window.clearTimeout(timeout);
         this.reconnectAttempts = 0;
+        this.moveSeq = 0;
+        this.lastSnapshotSeq = -1;
+        this.lastEnemySeq = -1;
+        this.startPing(socket);
         if (this.localPlayer) {
-          socket.send(JSON.stringify({ type: 'join', ...this.localPlayer }));
+          socket.send(
+            JSON.stringify({
+              type: 'join',
+              ...this.localPlayer,
+              ...(this.sessionToken ? { sessionToken: this.sessionToken } : {}),
+            })
+          );
         }
         this.emitStatus(true, `Connected (${this.onlineCount || 1}/${this.maxPlayers})`);
         done(true);
@@ -212,7 +397,12 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
           return;
         }
         const type = String(msg.type ?? '');
-        if (type === 'welcome') {
+        if (type === 'pong') {
+          return;
+        } else if (type === 'welcome') {
+          if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
+            this.lastSnapshotSeq = msg.seq;
+          }
           this.maxPlayers = Number(msg.maxPlayers) || 50;
           this.onlineCount = Number(msg.onlinePlayers) || 1;
           this.players.clear();
@@ -223,6 +413,11 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
           this.emitStatus(true, `Live Realm (${this.onlineCount}/${this.maxPlayers} online)`);
           this.emitPlayers();
         } else if (type === 'snapshot') {
+          // Drop out-of-order / stale player snapshots to prevent rubber-banding
+          if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
+            if (msg.seq < this.lastSnapshotSeq) return;
+            this.lastSnapshotSeq = msg.seq;
+          }
           this.maxPlayers = Number(msg.maxPlayers) || this.maxPlayers;
           this.onlineCount = Number(msg.onlinePlayers) || this.players.size;
           const list = Array.isArray(msg.players) ? (msg.players as RemotePlayerSnapshot[]) : [];
@@ -247,6 +442,31 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
           this.onlineCount = Number(msg.onlinePlayers) || this.players.size;
           this.emitStatus(true, `Live Realm (${this.onlineCount}/${this.maxPlayers} online)`);
           this.emitPlayers();
+        } else if (type === 'enemy:snapshot') {
+          if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
+            if (msg.seq < this.lastEnemySeq) return;
+            this.lastEnemySeq = msg.seq;
+          }
+          const sceneId = (String(msg.sceneId ?? 'overworld') as SceneId);
+          const enemies = Array.isArray(msg.enemies) ? (msg.enemies as RemoteEnemySnapshot[]) : [];
+          this.cb.onEnemySnapshot?.(sceneId, enemies);
+        } else if (type === 'enemy:killed') {
+          this.cb.onEnemyKilled?.({
+            sceneId: String(msg.sceneId ?? 'overworld') as SceneId,
+            enemyId: String(msg.enemyId ?? ''),
+            killerId: String(msg.killerId ?? ''),
+            contributors: Array.isArray(msg.contributors) ? msg.contributors.map(String) : [],
+            respawnIn: Number(msg.respawnIn) || 18,
+          });
+        } else if (type === 'enemy:respawn') {
+          this.cb.onEnemyRespawn?.({
+            sceneId: String(msg.sceneId ?? 'overworld') as SceneId,
+            enemyId: String(msg.enemyId ?? ''),
+            hp: Number(msg.hp) || 100,
+            maxHp: Number(msg.maxHp) || 100,
+            x: Number(msg.x) || 0,
+            z: Number(msg.z) || 0,
+          });
         } else if (type === 'chat') {
           this.cb.onChat?.({
             id: String(msg.id ?? `msg_${Date.now()}`),
@@ -278,6 +498,7 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
 
       socket.onclose = () => {
         window.clearTimeout(timeout);
+        this.clearPing();
         this.ws = null;
         this.players.clear();
         this.onlineCount = 0;
@@ -306,6 +527,7 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
   disconnect(): void {
     this.manualDisconnect = true;
     this.clearReconnect();
+    this.clearPing();
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.close();
@@ -317,10 +539,18 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
     this.emitStatus(false, 'Offline Local Mode');
   }
 
-  updateLocalIdentity(localPlayer: RemotePlayerSnapshot): void {
+  updateLocalIdentity(localPlayer: RemotePlayerSnapshot, sessionToken?: string): void {
     this.localPlayer = localPlayer;
+    if (sessionToken !== undefined) this.sessionToken = sessionToken;
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'join', ...localPlayer }));
+      this.moveSeq = 0;
+      this.ws.send(
+        JSON.stringify({
+          type: 'join',
+          ...localPlayer,
+          ...(this.sessionToken ? { sessionToken: this.sessionToken } : {}),
+        })
+      );
     }
   }
 
@@ -330,9 +560,11 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
     const now = performance.now();
     if (now - this.lastSentAt < 100) return; // 10 Hz throttle
     this.lastSentAt = now;
+    this.moveSeq += 1;
     this.ws.send(
       JSON.stringify({
         type: 'move',
+        seq: this.moveSeq,
         sceneId: snapshot.sceneId,
         x: snapshot.x,
         y: snapshot.y,
@@ -342,6 +574,47 @@ export class WsMultiplayerAdapter implements NetworkAdapter {
         maxHp: snapshot.maxHp,
         level: snapshot.level,
         classId: snapshot.classId,
+      })
+    );
+  }
+
+  seedEnemies(sceneId: SceneId, enemies: EnemySeedItem[]): void {
+    if (this.ws?.readyState !== WebSocket.OPEN || enemies.length === 0) return;
+    this.ws.send(JSON.stringify({ type: 'enemy:seed', sceneId, enemies }));
+  }
+
+  sendEnemyHit(
+    sceneId: SceneId,
+    enemyId: string,
+    damage: number,
+    maxHp: number,
+    respawnTime: number,
+    x: number,
+    z: number
+  ): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(
+      JSON.stringify({
+        type: 'enemy:hit',
+        sceneId,
+        enemyId,
+        damage: Math.max(1, Math.round(damage)),
+        maxHp,
+        respawnTime,
+        x: Number(x.toFixed(2)),
+        z: Number(z.toFixed(2)),
+      })
+    );
+  }
+
+  sendEnemyPos(enemyId: string, x: number, z: number): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(
+      JSON.stringify({
+        type: 'enemy:pos',
+        enemyId,
+        x: Number(x.toFixed(2)),
+        z: Number(z.toFixed(2)),
       })
     );
   }

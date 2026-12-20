@@ -15,7 +15,13 @@ import {
   getDungeonSpawns,
 } from './data';
 import type { MapMarker } from './minimap';
-import type { RemotePlayerSnapshot } from './network';
+import type {
+  EnemyKilledEvent,
+  EnemyRespawnEvent,
+  EnemySeedItem,
+  RemoteEnemySnapshot,
+  RemotePlayerSnapshot,
+} from './network';
 import {
   buildAetherFountain,
   buildCharacterRig,
@@ -90,6 +96,17 @@ export interface EngineCallbacks {
   onEventCleared?: (ev: WorldEventSnapshot) => void;
   onBlockParry?: (interrupted: boolean) => void;
   onComboFinisher?: (combo: number) => void;
+  onEnemySeedReady?: (sceneId: SceneId, enemies: EnemySeedItem[]) => void;
+  onLocalEnemyHit?: (
+    sceneId: SceneId,
+    enemyId: string,
+    damage: number,
+    maxHp: number,
+    respawnTime: number,
+    x: number,
+    z: number
+  ) => void;
+  onEnemyPosUpdate?: (enemyId: string, x: number, z: number) => void;
 }
 
 interface ActiveEnemy {
@@ -120,6 +137,10 @@ interface ActiveEnemy {
   staggerTimer: number;
   castInterruptible: boolean;
   isEventEnemy?: boolean;
+  netOwnerId?: string | null;
+  targetX?: number;
+  targetZ?: number;
+  lastPosSentAt?: number;
 }
 
 interface Projectile {
@@ -255,7 +276,8 @@ export class GameEngine {
   private playerRig: CharacterRig | null = null;
   private creatorRig: CharacterRig | null = null;
   private npcVisuals: Map<string, THREE.Group> = new Map();
-  private remotePlayers: Map<string, { rig: CharacterRig; data: RemotePlayerSnapshot; x: number; y: number; z: number; yaw: number; walkPhase: number; visualKey: string }> = new Map();
+  private remotePlayers: Map<string, { rig: CharacterRig; data: RemotePlayerSnapshot; x: number; y: number; z: number; yaw: number; walkPhase: number; visualKey: string; lastSeq: number }> = new Map();
+  private multiplayerActive = false;
   private enemies: ActiveEnemy[] = [];
   private chests: ChestRuntime[] = [];
   private gatherNodes: GatherRuntime[] = [];
@@ -1271,6 +1293,10 @@ export class GameEngine {
         castInterruptible: false,
       });
     });
+
+    if (this.multiplayerActive) {
+      this.callbacks.onEnemySeedReady?.(sceneId, this.getSceneEnemySeeds());
+    }
   }
 
   private setSceneVisibility(sceneId: SceneId, mode: EngineMode) {
@@ -1499,6 +1525,84 @@ export class GameEngine {
     this.questBeaconGroup.visible = true;
   }
 
+  setMultiplayerActive(active: boolean) {
+    this.multiplayerActive = active;
+    if (!active) {
+      for (const e of this.enemies) {
+        e.netOwnerId = null;
+        e.targetX = undefined;
+        e.targetZ = undefined;
+      }
+    }
+  }
+
+  getSceneEnemySeeds(): EnemySeedItem[] {
+    const out: EnemySeedItem[] = [];
+    for (const e of this.enemies) {
+      if (e.def.kind === 'dummy' || e.isEventEnemy || e.id.startsWith('ev_')) continue;
+      out.push({
+        id: e.id,
+        maxHp: e.maxHp,
+        respawnTime: e.def.respawnTime,
+        x: Number(e.homeX.toFixed(2)),
+        z: Number(e.homeZ.toFixed(2)),
+      });
+    }
+    return out;
+  }
+
+  applyRemoteEnemySnapshot(sceneId: SceneId, list: RemoteEnemySnapshot[]) {
+    if (sceneId !== this.sceneId) return;
+    const localId = this.character?.id ?? '';
+    for (const snap of list) {
+      const e = this.enemies.find((en) => en.id === snap.id);
+      if (!e || e.def.kind === 'dummy' || e.isEventEnemy || e.id.startsWith('ev_')) continue;
+      e.netOwnerId = snap.ownerId;
+      e.hp = Math.min(e.maxHp, Math.max(0, snap.hp));
+      if (!snap.alive && e.alive) {
+        this.finalizeEnemyKill(e, false, false);
+      } else if (snap.alive && !e.alive) {
+        this.respawnEnemyVisual(e, snap.x, snap.z, snap.hp);
+      } else if (snap.alive && snap.ownerId !== localId) {
+        e.targetX = snap.x;
+        e.targetZ = snap.z;
+      }
+    }
+  }
+
+  applyRemoteEnemyKilled(evt: EnemyKilledEvent) {
+    if (evt.sceneId !== this.sceneId) return;
+    const e = this.enemies.find((en) => en.id === evt.enemyId);
+    if (!e || !e.alive) return;
+    const localId = this.character?.id ?? '';
+    const earned = localId !== '' && (evt.killerId === localId || evt.contributors.includes(localId));
+    this.finalizeEnemyKill(e, earned, false);
+  }
+
+  applyRemoteEnemyRespawn(evt: EnemyRespawnEvent) {
+    if (evt.sceneId !== this.sceneId) return;
+    const e = this.enemies.find((en) => en.id === evt.enemyId);
+    if (!e) return;
+    this.respawnEnemyVisual(e, evt.x, evt.z, evt.hp);
+  }
+
+  private respawnEnemyVisual(e: ActiveEnemy, x: number, z: number, hp?: number) {
+    e.alive = true;
+    e.hp = hp !== undefined ? Math.min(e.maxHp, Math.max(1, hp)) : e.maxHp;
+    e.x = x;
+    e.z = z;
+    e.y = getGroundHeight(e.x, e.z, this.sceneId);
+    e.aggroed = false;
+    e.netOwnerId = null;
+    e.targetX = undefined;
+    e.targetZ = undefined;
+    e.hitFlashTimer = 0;
+    e.respawnTimer = 0;
+    e.visual.hitMaterials.forEach((m, i) => m.color.set(e.visual.baseColors[i]));
+    e.visual.root.position.set(e.x, e.y, e.z);
+    e.visual.root.visible = true;
+  }
+
   syncRemotePlayers(players: RemotePlayerSnapshot[], localPlayerId: string) {
     const seen = new Set<string>();
     for (const p of players) {
@@ -1507,6 +1611,12 @@ export class GameEngine {
       const visualKey = `${p.appearance.gender}|${p.appearance.hairStyle}|${p.appearance.hairColor}|${p.appearance.skinTone}|${p.appearance.outfit}|${p.appearance.armorDye ?? ''}|${p.appearance.capeColor ?? ''}|${p.classId}`;
       const existing = this.remotePlayers.get(p.playerId);
       if (existing) {
+        // Drop stale out-of-order position updates for this player
+        if (typeof p.seq === 'number' && p.seq > 0 && p.seq < existing.lastSeq && p.sceneId === existing.data.sceneId) {
+          continue;
+        }
+        if (typeof p.seq === 'number' && p.seq > 0) existing.lastSeq = p.seq;
+        const sceneSwitched = p.sceneId !== existing.data.sceneId;
         if (existing.visualKey !== visualKey) {
           existing.rig.root.parent?.remove(existing.rig.root);
           existing.rig.dispose();
@@ -1516,6 +1626,14 @@ export class GameEngine {
           this.scene.add(rig.root);
           existing.rig = rig;
           existing.visualKey = visualKey;
+        }
+        if (sceneSwitched || Math.hypot(p.x - existing.x, p.z - existing.z) > 12) {
+          existing.x = p.x;
+          existing.y = p.y;
+          existing.z = p.z;
+          existing.yaw = p.yaw;
+          existing.rig.root.position.set(p.x, p.y, p.z);
+          existing.rig.root.rotation.y = p.yaw;
         }
         existing.data = p;
       } else {
@@ -1533,6 +1651,7 @@ export class GameEngine {
           yaw: p.yaw,
           walkPhase: 0,
           visualKey,
+          lastSeq: typeof p.seq === 'number' ? p.seq : 0,
         });
       }
     }
@@ -2065,7 +2184,10 @@ export class GameEngine {
     if (!e.alive) return;
     const bonusMult = e.staggerTimer > 0 ? 1.3 : 1;
     const finalAmt = Math.round(amount * bonusMult);
-    e.hp = Math.max(0, e.hp - finalAmt);
+    const isSharedEnemy =
+      this.multiplayerActive && e.def.kind !== 'dummy' && !e.isEventEnemy && !e.id.startsWith('ev_');
+
+    let totalHitDmg = finalAmt;
     e.hitFlashTimer = 0.14;
     e.aggroed = e.def.kind !== 'dummy';
     this.inCombatTimer = 5;
@@ -2081,7 +2203,7 @@ export class GameEngine {
         this.comboBannerTimer = 1.6;
         this.comboCount = 0;
         const finDmg = Math.round(finalAmt * 0.55);
-        e.hp = Math.max(0, e.hp - finDmg);
+        totalHitDmg += finDmg;
         this.mp = Math.min(this.maxMp, this.mp + 10);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.25);
         this.spawnRingPulse(e.x, e.y + 0.3, e.z, 3.8, CLASSES[this.character.classId].accent);
@@ -2089,6 +2211,9 @@ export class GameEngine {
         this.callbacks.onComboFinisher?.(5);
       }
     }
+
+    // Apply optimistic HP locally; in multiplayer never drop below 1 until server confirms kill
+    e.hp = isSharedEnemy ? Math.max(1, e.hp - totalHitDmg) : Math.max(0, e.hp - totalHitDmg);
 
     // Skill-based interrupt check if enemy is casting
     if (!isMelee && e.castInterruptible && e.telegraphTimer > 0 && Math.random() < 0.65) {
@@ -2120,8 +2245,9 @@ export class GameEngine {
     this.pushDamageNumber(e.x, e.y + 1.8 * e.def.scale, e.z, isCrit ? `${finalAmt}!` : `${finalAmt}`, isCrit ? 'crit' : 'normal');
     this.spawnBurst(e.x, e.y + 1.1 * e.def.scale, e.z, isCrit ? '#ffdd57' : '#ff7b54', isCrit ? 12 : 6, 3.8);
 
-    // Subtle knockback on non-bosses
-    if (e.def.tier === 'normal' && e.def.kind !== 'dummy') {
+    // Subtle knockback on non-bosses (only when locally owned or offline)
+    const ownedByOther = Boolean(e.netOwnerId && this.character && e.netOwnerId !== this.character.id);
+    if (e.def.tier === 'normal' && e.def.kind !== 'dummy' && !ownedByOther) {
       const dx = e.x - this.px;
       const dz = e.z - this.pz;
       const dl = Math.max(0.01, Math.hypot(dx, dz));
@@ -2129,21 +2255,41 @@ export class GameEngine {
       e.z += (dz / dl) * 0.45;
     }
 
-    if (e.hp <= 0) {
-      e.alive = false;
-      e.respawnTimer = e.def.respawnTime;
-      e.hitFlashTimer = 0;
-      e.phase = 1;
-      e.staggerTimer = 0;
-      e.castInterruptible = false;
-      e.visual.hitMaterials.forEach((m, i) => m.color.set(e.visual.baseColors[i]));
-      e.visual.root.visible = false;
-      if (e.telegraphMesh) {
-        e.telegraphMesh.visible = false;
-        e.telegraphTimer = 0;
-      }
-      if (this.targetedEnemyId === e.id) this.targetedEnemyId = null;
+    if (isSharedEnemy) {
+      // Authoritative kill/loot is handled exclusively when the realm server emits enemy:killed
+      this.callbacks.onLocalEnemyHit?.(this.sceneId, e.id, totalHitDmg, e.maxHp, e.def.respawnTime, e.x, e.z);
+      return;
+    }
 
+    if (e.hp <= 0) {
+      this.finalizeEnemyKill(e, true, isMelee);
+    }
+  }
+
+  private finalizeEnemyKill(e: ActiveEnemy, grantRewards: boolean, isMelee = false) {
+    if (!e.alive) return;
+    e.alive = false;
+    e.hp = 0;
+    e.respawnTimer = e.def.respawnTime;
+    e.hitFlashTimer = 0;
+    e.phase = 1;
+    e.staggerTimer = 0;
+    e.castInterruptible = false;
+    e.netOwnerId = null;
+    e.targetX = undefined;
+    e.targetZ = undefined;
+    e.visual.hitMaterials.forEach((m, i) => m.color.set(e.visual.baseColors[i]));
+    e.visual.root.visible = false;
+    if (e.telegraphMesh) {
+      e.telegraphMesh.visible = false;
+      e.telegraphTimer = 0;
+    }
+    if (this.targetedEnemyId === e.id) this.targetedEnemyId = null;
+
+    const isBig = e.def.tier === 'boss' || e.def.tier === 'worldboss';
+    this.spawnBurst(e.x, e.y + 1.1, e.z, isBig ? '#c98aff' : '#ffd26b', isBig ? 34 : 16, 5.4);
+
+    if (grantRewards) {
       // On-kill class passives
       if (this.character && e.def.kind !== 'dummy') {
         if (this.character.classId === 'warrior' && isMelee) {
@@ -2153,8 +2299,6 @@ export class GameEngine {
         }
       }
 
-      const isBig = e.def.tier === 'boss' || e.def.tier === 'worldboss';
-      this.spawnBurst(e.x, e.y + 1.1, e.z, isBig ? '#c98aff' : '#ffd26b', isBig ? 34 : 16, 5.4);
       const gold =
         e.def.goldMax > 0 ? Math.floor(e.def.goldMin + Math.random() * (e.def.goldMax - e.def.goldMin + 1)) : 0;
       const drops: { itemId: string; qty: number }[] = [];
@@ -2700,14 +2844,24 @@ export class GameEngine {
         if (!sameScene) continue;
         const dx = rp.data.x - rp.x;
         const dz = rp.data.z - rp.z;
-        const movingRemote = Math.hypot(dx, dz) > 0.08;
-        rp.x = THREE.MathUtils.damp(rp.x, rp.data.x, 9, dt);
-        rp.y = THREE.MathUtils.damp(rp.y, rp.data.y, 12, dt);
-        rp.z = THREE.MathUtils.damp(rp.z, rp.data.z, 9, dt);
-        let dyaw = rp.data.yaw - rp.yaw;
-        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-        rp.yaw += dyaw * Math.min(1, dt * 10);
+        const dist = Math.hypot(dx, dz);
+        const movingRemote = dist > 0.08;
+        if (dist > 12) {
+          rp.x = rp.data.x;
+          rp.y = rp.data.y;
+          rp.z = rp.data.z;
+          rp.yaw = rp.data.yaw;
+        } else {
+          // Adaptive damping prevents jitter near other players while staying responsive
+          const k = dist > 3 ? 14 : 10;
+          rp.x = THREE.MathUtils.damp(rp.x, rp.data.x, k, dt);
+          rp.y = THREE.MathUtils.damp(rp.y, rp.data.y, 12, dt);
+          rp.z = THREE.MathUtils.damp(rp.z, rp.data.z, k, dt);
+          let dyaw = rp.data.yaw - rp.yaw;
+          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          rp.yaw += dyaw * Math.min(1, dt * 12);
+        }
         rp.rig.root.position.set(rp.x, rp.y, rp.z);
         rp.rig.root.rotation.y = rp.yaw;
         if (movingRemote) {
@@ -2851,20 +3005,15 @@ export class GameEngine {
   }
 
   private updateEnemy(e: ActiveEnemy, dt: number) {
+    const isSharedEnemy =
+      this.multiplayerActive && e.def.kind !== 'dummy' && !e.isEventEnemy && !e.id.startsWith('ev_');
+
     if (!e.alive) {
       e.respawnTimer -= dt;
-      if (e.respawnTimer <= 0 && e.def.respawnTime < 500) {
-        e.alive = true;
-        e.hp = e.maxHp;
-        e.x = e.homeX;
-        e.z = e.homeZ;
-        e.y = getGroundHeight(e.x, e.z, this.sceneId);
-        e.aggroed = false;
-        // Fix Bug #3: clear lingering white hit-flash on respawn
-        e.hitFlashTimer = 0;
-        e.visual.hitMaterials.forEach((m, i) => m.color.set(e.visual.baseColors[i]));
-        e.visual.root.position.set(e.x, e.y, e.z);
-        e.visual.root.visible = true;
+      // In multiplayer wait for server enemy:respawn (safety fallback after 15s overdue)
+      const readyToRespawn = isSharedEnemy ? e.respawnTimer <= -15 : e.respawnTimer <= 0;
+      if (readyToRespawn && e.def.respawnTime < 500) {
+        this.respawnEnemyVisual(e, e.homeX, e.homeZ);
       }
       return;
     }
@@ -2887,6 +3036,35 @@ export class GameEngine {
       return;
     }
     e.visual.body.rotation.z = THREE.MathUtils.damp(e.visual.body.rotation.z, 0, 10, dt);
+
+    // Follow authoritative owner's synced creature position to prevent desync when fighting together
+    const ownedByOther =
+      isSharedEnemy && Boolean(e.netOwnerId && this.character && e.netOwnerId !== this.character.id);
+    if (ownedByOther && e.targetX !== undefined && e.targetZ !== undefined) {
+      const sdx = e.targetX - e.x;
+      const sdz = e.targetZ - e.z;
+      const sdist = Math.hypot(sdx, sdz);
+      if (sdist > 12) {
+        e.x = e.targetX;
+        e.z = e.targetZ;
+      } else if (sdist > 0.08) {
+        e.x = THREE.MathUtils.damp(e.x, e.targetX, 10, dt);
+        e.z = THREE.MathUtils.damp(e.z, e.targetZ, 10, dt);
+        e.yaw = Math.atan2(sdx, sdz);
+        const anim = Math.sin(this.elapsed * 9 + e.homeX);
+        if (e.def.kind === 'slime') {
+          e.visual.body.scale.set(1 + anim * 0.08, 1 - anim * 0.12, 1 + anim * 0.08);
+          e.visual.body.position.y = Math.max(0, anim * 0.25);
+        } else {
+          if (e.visual.leftLeg) e.visual.leftLeg.rotation.x = anim * 0.55;
+          if (e.visual.rightLeg) e.visual.rightLeg.rotation.x = -anim * 0.55;
+        }
+      }
+      e.y = getGroundHeight(e.x, e.z, this.sceneId);
+      e.visual.root.position.set(e.x, e.y, e.z);
+      e.visual.root.rotation.y = e.yaw;
+      return;
+    }
 
     // Active Boss / World Boss / Miniboss telegraphed slam ring (interruptible!)
     if (e.telegraphTimer > 0) {
@@ -2923,12 +3101,14 @@ export class GameEngine {
     if (dist < e.def.aggroRange && !this.isDead) e.aggroed = true;
     if (homeDist > 26 || this.isDead) e.aggroed = false;
 
+    let movedLocally = false;
     if (e.aggroed) {
       e.yaw = Math.atan2(dx, dz);
       if (dist > e.def.attackRange) {
         const moveD = e.def.speed * dt;
         e.x += (dx / Math.max(0.01, dist)) * moveD;
         e.z += (dz / Math.max(0.01, dist)) * moveD;
+        movedLocally = true;
         if (this.sceneId !== 'overworld') {
           const cl = clampDungeonPosition(e.x, e.z);
           e.x = cl.x;
@@ -2974,7 +3154,18 @@ export class GameEngine {
       e.x += (hx / hl) * e.def.speed * 0.65 * dt;
       e.z += (hz / hl) * e.def.speed * 0.65 * dt;
       e.yaw = Math.atan2(hx, hz);
-      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.15 * dt);
+      movedLocally = true;
+      if (!isSharedEnemy) {
+        e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.15 * dt);
+      }
+    }
+
+    if (isSharedEnemy && movedLocally && (!e.netOwnerId || (this.character && e.netOwnerId === this.character.id))) {
+      const now = performance.now();
+      if (!e.lastPosSentAt || now - e.lastPosSentAt >= 120) {
+        e.lastPosSentAt = now;
+        this.callbacks.onEnemyPosUpdate?.(e.id, e.x, e.z);
+      }
     }
 
     if (e.def.kind === 'wisp' || e.def.kind === 'ghost') {

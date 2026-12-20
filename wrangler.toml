@@ -1,0 +1,12 @@
+name = "valenreach-realm"
+main = "cloudflare/worker.ts"
+compatibility_date = "2025-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "REALM_SHARD", class_name = "RealmShard" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RealmShard"]

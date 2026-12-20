@@ -39,6 +39,7 @@ import { GameEngine } from './game/engine';
 import {
   getDefaultServerUrl,
   loadTestAccount,
+  loginTestAccount,
   networkAdapter,
   saveTestAccount,
   type PartyInvite,
@@ -281,11 +282,21 @@ export default function App() {
         setMpStatusLabel(label);
         setOnlinePlayers(online);
         setMaxPlayers(max);
+        engineRef.current?.setMultiplayerActive(conn);
       },
       onPlayersSync: (list) => {
         setRemotePlayers(list);
         const myId = activeCharRef.current?.id ?? '';
         engineRef.current?.syncRemotePlayers(list, myId);
+      },
+      onEnemySnapshot: (sceneId, enemies) => {
+        engineRef.current?.applyRemoteEnemySnapshot(sceneId, enemies);
+      },
+      onEnemyKilled: (evt) => {
+        engineRef.current?.applyRemoteEnemyKilled(evt);
+      },
+      onEnemyRespawn: (evt) => {
+        engineRef.current?.applyRemoteEnemyRespawn(evt);
       },
       onChat: (msg) => {
         setLiveChat((prev) => [...prev.slice(-49), msg]);
@@ -305,6 +316,12 @@ export default function App() {
       networkAdapter.disconnect();
     };
   }, [pushToast]);
+
+  // Seed canonical scene enemies when connecting or changing scenes while playing
+  useEffect(() => {
+    if (screen !== 'playing' || !mpConnected || !engineRef.current) return;
+    networkAdapter.seedEnemies(hud.sceneId, engineRef.current.getSceneEnemySeeds());
+  }, [screen, mpConnected, hud.sceneId]);
 
   // Broadcast throttled local position & state to connected realm server (10 Hz)
   useEffect(() => {
@@ -617,6 +634,15 @@ export default function App() {
       },
       onComboFinisher: (combo: number) => {
         pushToast(`Combo ×${combo} Finisher!`, 'info');
+      },
+      onEnemySeedReady: (sid, list) => {
+        networkAdapter.seedEnemies(sid, list);
+      },
+      onLocalEnemyHit: (sid, enemyId, damage, maxHp, respawnTime, x, z) => {
+        networkAdapter.sendEnemyHit(sid, enemyId, damage, maxHp, respawnTime, x, z);
+      },
+      onEnemyPosUpdate: (enemyId, x, z) => {
+        networkAdapter.sendEnemyPos(enemyId, x, z);
       },
       onPlayerVitalsChanged: (hp, mp, posX, posZ) => {
         setActiveChar((prev) => (prev ? { ...prev, hp, mp, posX, posZ } : prev));
@@ -1232,16 +1258,34 @@ export default function App() {
           maxPlayers={maxPlayers}
           defaultServerUrl={defaultServerUrl}
           onSignInTestAccount={(accountName, url) => {
-            const acc: TestAccount = { accountName, serverUrl: url, signedInAt: Date.now() };
-            setTestAccount(acc);
-            saveTestAccount(acc);
-            setServerUrl(url);
-            if (url) {
-              void networkAdapter.connect(url, activeChar ? buildLocalSnapshot(activeChar) : undefined);
-            } else {
-              networkAdapter.disconnect();
-            }
-            pushToast(`Signed in as ${accountName} (Test Account)`, 'info');
+            void (async () => {
+              const res = await loginTestAccount(url, accountName);
+              const resolvedUrl = res.wsUrl ?? url;
+              const acc: TestAccount = {
+                accountName: res.account,
+                serverUrl: resolvedUrl,
+                sessionToken: res.sessionToken,
+                expiresAt: res.expiresAt,
+                signedInAt: Date.now(),
+              };
+              setTestAccount(acc);
+              saveTestAccount(acc);
+              setServerUrl(resolvedUrl);
+              if (resolvedUrl) {
+                void networkAdapter.connect(
+                  resolvedUrl,
+                  activeChar ? buildLocalSnapshot(activeChar) : undefined,
+                  res.sessionToken
+                );
+              } else {
+                networkAdapter.disconnect();
+              }
+              if (res.offlineFallback && url) {
+                pushToast(`Signed in as ${res.account} (local mode — ${res.error ?? 'server offline'})`, 'warn');
+              } else {
+                pushToast(`Signed in as ${res.account}${res.sessionToken ? ' (Realm Verified)' : ''}`, 'info');
+              }
+            })();
           }}
           onSignOutTestAccount={() => {
             setTestAccount(null);
@@ -1253,7 +1297,7 @@ export default function App() {
           onContinue={(ch) => {
             startPlayingCharacter(ch);
             if (serverUrl) {
-              void networkAdapter.connect(serverUrl, buildLocalSnapshot(ch));
+              void networkAdapter.connect(serverUrl, buildLocalSnapshot(ch), testAccount?.sessionToken);
             }
           }}
           onNewCharacter={() => {
@@ -1294,7 +1338,11 @@ export default function App() {
           serverUrl={serverUrl}
           onConnectServer={(url) => {
             setServerUrl(url);
-            void networkAdapter.connect(url, activeChar ? buildLocalSnapshot(activeChar) : undefined);
+            void networkAdapter.connect(
+              url,
+              activeChar ? buildLocalSnapshot(activeChar) : undefined,
+              testAccount?.sessionToken
+            );
           }}
           onDisconnectServer={() => {
             networkAdapter.disconnect();
@@ -1440,7 +1488,7 @@ export default function App() {
                 setTestAccount(updated);
                 saveTestAccount(updated);
               }
-              void networkAdapter.connect(url, buildLocalSnapshot(activeChar, hud));
+              void networkAdapter.connect(url, buildLocalSnapshot(activeChar, hud), testAccount?.sessionToken);
             }}
             onDisconnectServer={() => {
               networkAdapter.disconnect();
